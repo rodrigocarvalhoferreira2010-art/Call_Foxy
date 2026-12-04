@@ -1,0 +1,118 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: #0B0C10;
+    color: #F4F5F7;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.callfoxy-gradient {
+  background: linear-gradient(135deg, #FF6B2C 0%, #EC4899 52%, #8B5CF6 100%);
+}
+
+.callfoxy-gradient-text {
+  background: linear-gradient(135deg, #FF7A45 0%, #F472B6 52%, #A78BFA 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- Ecrã cheio (partilha de ecrã e vídeos) ---------- */
+/* Regras separadas: se um navegador não conhecer um dos seletores, não ignora as outras */
+.cf-fs:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background: #000;
+}
+.cf-fs:-webkit-full-screen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background: #000;
+}
+.cf-fs:fullscreen .cf-fs-media {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+.cf-fs:-webkit-full-screen .cf-fs-media {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+.cf-fs:fullscreen video {
+  object-fit: contain !important;
+}
+.cf-fs:-webkit-full-screen video {
+  object-fit: contain !important;
+}
+
+/* ---------- Telemóvel ---------- */
+@media (max-width: 640px) {
+  /* O iPhone faz zoom automático em campos com letra < 16px e desalinha a página */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+html,
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
