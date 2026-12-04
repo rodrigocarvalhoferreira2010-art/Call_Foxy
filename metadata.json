@@ -1,0 +1,6 @@
+{
+  "name": "CallFoxy",
+  "description": "Real-time voice, video, screen sharing, chat, and soundboard communication platform.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
