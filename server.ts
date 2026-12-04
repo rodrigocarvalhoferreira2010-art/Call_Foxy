@@ -125,6 +125,28 @@ interface ClientSocket {
 const clientsByWs = new Map<WebSocket, ClientSocket>();
 const socketsByUid = new Map<string, Set<ClientSocket>>();
 
+// Som da soundboard a tocar em cada sala (para saber quem o pode parar)
+const activeSoundByRoom = new Map<string, { soundId: string; uid: string }>();
+
+// Quando alguém muda o nome/foto, atualizar quem já está nas salas
+// (antes a foto nova só aparecia aos outros depois de sair e voltar a entrar)
+function propagateProfileToLiveRooms(uid: string): void {
+  const profile = store.profiles[uid];
+  if (!profile) return;
+  for (const client of socketsByUid.get(uid) ?? []) {
+    client.username = profile.username;
+    client.avatarUrl = profile.avatarUrl;
+  }
+  for (const [roomId, map] of liveRooms.entries()) {
+    const participant = map.get(uid);
+    if (participant) {
+      participant.username = profile.username;
+      participant.avatarUrl = profile.avatarUrl;
+      broadcastToRoom(roomId, { type: 'room:participant-updated', participant });
+    }
+  }
+}
+
 function getLiveCountsMap(): Map<string, number> {
   const counts = new Map<string, number>();
   for (const [roomId, map] of liveRooms.entries()) {
@@ -236,6 +258,40 @@ async function verifyBearerToken(token: string): Promise<AuthenticatedCaller | n
   }
 }
 
+interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+function getIceServers(): IceServerConfig[] {
+  // Opção 1: lista completa em JSON (ex.: a que o Metered/Twilio/Cloudflare te dá)
+  if (process.env.ICE_SERVERS_JSON) {
+    try {
+      const parsed = JSON.parse(process.env.ICE_SERVERS_JSON);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed as IceServerConfig[];
+    } catch (err) {
+      console.warn('ICE_SERVERS_JSON inválido, a usar a configuração por defeito:', err);
+    }
+  }
+  const servers: IceServerConfig[] = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  ];
+  // Opção 2: um servidor TURN em variáveis separadas
+  const turnUrls = (process.env.TURN_URLS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (turnUrls.length > 0 && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+    servers.push({
+      urls: turnUrls,
+      username: process.env.TURN_USERNAME,
+      credential: process.env.TURN_CREDENTIAL,
+    });
+  }
+  return servers;
+}
+
 function sendJsonToSocket(ws: WebSocket, event: Record<string, unknown>): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(event));
@@ -300,7 +356,8 @@ function removeClientFromRoom(client: ClientSocket, reason?: string): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '6mb' }));
+  // 10 MB de áudio em base64 ≈ 13,4 MB de texto
+  app.use(express.json({ limit: '15mb' }));
 
   // Auth middleware
   async function requireAuth(
@@ -322,6 +379,12 @@ async function startServer() {
   // Health
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Servidores ICE (STUN + TURN). Só com STUN, quem está em dados móveis ou em redes
+  // de empresa/escola muitas vezes não consegue ligar-se ("Connecting peer..." para sempre).
+  app.get('/api/ice-servers', requireAuth, (_req, res) => {
+    res.json({ iceServers: getIceServers() });
   });
 
   // Guest Authentication
@@ -479,6 +542,9 @@ async function startServer() {
       soundboardVolume: profile.soundboardVolume,
     };
     scheduleSave(store);
+    if (body.username !== undefined || body.avatarUrl !== undefined) {
+      propagateProfileToLiveRooms(caller.uid);
+    }
     res.json({ profile });
   });
 
@@ -520,6 +586,7 @@ async function startServer() {
       soundboardVolume: profile.soundboardVolume,
     };
     scheduleSave(store);
+    propagateProfileToLiveRooms(caller.uid);
     res.json({ avatarUrl, profile });
   });
 
@@ -595,7 +662,13 @@ async function startServer() {
 
     const liveMap = liveRooms.get(targetRoom.id);
     const liveCount = liveMap ? liveMap.size : 0;
-    const access = verifyRoomJoinAccess(targetRoom, caller.uid, liveCount, { passcode, inviteCode });
+    // Quem já está na sala (ex.: atualizou a página) não conta para a lotação,
+    // senão numa sala cheia nem o próprio anfitrião conseguia voltar a entrar.
+    const callerAlreadyLive = liveMap?.has(caller.uid) ?? false;
+    const access = verifyRoomJoinAccess(targetRoom, caller.uid, liveCount - (callerAlreadyLive ? 1 : 0), {
+      passcode,
+      inviteCode,
+    });
     if (!access.ok) {
       res.status(access.status).json({ error: access.error });
       return;
@@ -651,7 +724,8 @@ async function startServer() {
       res.status(404).json({ error: 'Room not found.' });
       return;
     }
-    const result = applyHostRoomUpdate(room, caller.uid, req.body || {});
+    const liveUids = Array.from(liveRooms.get(roomId)?.keys() ?? []);
+    const result = applyHostRoomUpdate(room, caller.uid, req.body || {}, liveUids);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -887,8 +961,8 @@ async function startServer() {
     const caller = req.caller!;
     const profile = getOrCreateProfile(caller);
     const { title, category, isShared, mimeType, dataBase64 } = req.body || {};
-    if (typeof dataBase64 !== 'string' || !dataBase64 || dataBase64.length > 4.5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Audio payload missing or exceeds 3 MB limit.' });
+    if (typeof dataBase64 !== 'string' || !dataBase64 || dataBase64.length > 14 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio payload missing or exceeds 10 MB limit.' });
       return;
     }
     const cleanBase64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
@@ -1022,17 +1096,35 @@ async function startServer() {
   wss.on('connection', (ws) => {
     let session: ClientSocket | null = null;
 
+    // Sem este handler, um erro num único socket (frame inválido, ligação cortada a meio)
+    // é um evento 'error' sem ouvinte e DERRUBA o servidor inteiro para todos.
+    ws.on('error', (err) => {
+      console.warn('WebSocket client error:', err.message);
+    });
+
     ws.on('pong', () => {
       if (session) session.alive = true;
     });
 
-    ws.on('message', async (raw) => {
+    ws.on('message', (raw) => {
+      handleMessage(raw).catch((err) => {
+        console.error('Erro ao processar mensagem WebSocket:', err);
+      });
+    });
+
+    const handleMessage = async (raw: Buffer | ArrayBuffer | Buffer[]) => {
       let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(raw.toString('utf8'));
+        const text = Buffer.isBuffer(raw)
+          ? raw.toString('utf8')
+          : Array.isArray(raw)
+            ? Buffer.concat(raw).toString('utf8')
+            : Buffer.from(raw).toString('utf8');
+        msg = JSON.parse(text);
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
 
       const type = msg.type;
 
@@ -1044,6 +1136,26 @@ async function startServer() {
           return;
         }
         const profile = getOrCreateProfile(caller);
+
+        // Re-autenticação no mesmo socket (ex.: token do Firebase renovado de hora a hora).
+        // Antes criava uma sessão nova com roomId = null e o utilizador "saía" da sala.
+        if (session && session.uid === caller.uid) {
+          session.username = profile.username;
+          session.avatarUrl = profile.avatarUrl;
+          sendJsonToSocket(ws, { type: 'auth:refreshed', uid: caller.uid });
+          return;
+        }
+        if (session) {
+          // Outra conta no mesmo socket: limpar a sessão antiga como deve ser
+          const oldSession: ClientSocket = session;
+          removeClientFromRoom(oldSession);
+          const oldSet = socketsByUid.get(oldSession.uid);
+          if (oldSet) {
+            oldSet.delete(oldSession);
+            if (oldSet.size === 0) socketsByUid.delete(oldSession.uid);
+          }
+        }
+
         session = {
           ws,
           uid: caller.uid,
@@ -1242,6 +1354,7 @@ async function startServer() {
         if (!sound) return;
         if (sound.ownerId !== session.uid && !sound.isShared) return;
 
+        activeSoundByRoom.set(session.roomId, { soundId: sound.id, uid: session.uid });
         broadcastToRoom(session.roomId, {
           type: 'soundboard:triggered',
           roomId: session.roomId,
@@ -1249,8 +1362,27 @@ async function startServer() {
           triggeredBy: session.username,
           triggeredByUid: session.uid,
         });
+        return;
       }
-    });
+
+      // Parar o som para toda a sala (quem o tocou ou o anfitrião)
+      if (type === 'soundboard:stop') {
+        if (!session.roomId) return;
+        const room = store.rooms[session.roomId];
+        if (!room) return;
+        const soundId = typeof msg.soundId === 'string' ? msg.soundId : '';
+        const active = activeSoundByRoom.get(session.roomId);
+        if (!active || active.soundId !== soundId) return;
+        if (active.uid !== session.uid && room.hostId !== session.uid) return;
+        activeSoundByRoom.delete(session.roomId);
+        broadcastToRoom(session.roomId, {
+          type: 'soundboard:stopped',
+          roomId: session.roomId,
+          soundId,
+          stoppedBy: session.username,
+        });
+      }
+    };
 
     ws.on('close', () => {
       if (session) {
@@ -1283,6 +1415,11 @@ async function startServer() {
     console.log(`CallFoxy server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+// Não deixar uma promessa rejeitada esquecida derrubar o servidor
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start CallFoxy server:', err);

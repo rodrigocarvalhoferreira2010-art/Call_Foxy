@@ -14,6 +14,36 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))
+  );
+}
+
+// No telemóvel, 1280x720 sem limite de fps põe o processador a sofrer e a imagem
+// enviada fica aos soluços/congelada. Usar uma resolução mais leve e a câmara frontal.
+function buildCamConstraints(deviceId?: string): MediaTrackConstraints {
+  const base: MediaTrackConstraints = isMobileDevice()
+    ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } }
+    : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
+  return deviceId ? { ...base, deviceId: { exact: deviceId } } : { ...base, facingMode: 'user' };
+}
+
+// Abre a câmara; se a câmara guardada já não existir (comum no telemóvel), usa a frontal
+async function openCamera(deviceId?: string): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ video: buildCamConstraints(deviceId) });
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    if (deviceId && (name === 'OverconstrainedError' || name === 'NotFoundError' || name === 'NotReadableError')) {
+      return navigator.mediaDevices.getUserMedia({ video: buildCamConstraints() });
+    }
+    throw err;
+  }
+}
+
 export interface MediaDeviceOption {
   deviceId: string;
   label: string;
@@ -36,6 +66,10 @@ interface UseWebRTCParams {
   preferredVideoInput?: string;
   sendSignal: (msg: Record<string, unknown>) => void;
   onError: (msg: string) => void;
+  /** STUN/TURN vindos do servidor (/api/ice-servers) */
+  iceServers?: RTCIceServer[];
+  /** Muda sempre que o servidor confirma a (re)entrada na sala */
+  sessionEpoch?: number;
 }
 
 export function useWebRTC({
@@ -47,7 +81,11 @@ export function useWebRTC({
   preferredVideoInput,
   sendSignal,
   onError,
+  iceServers,
+  sessionEpoch = 0,
 }: UseWebRTCParams) {
+  const iceServersRef = useRef<RTCIceServer[]>(ICE_SERVERS);
+  if (iceServers && iceServers.length > 0) iceServersRef.current = iceServers;
   const [micEnabled, setMicEnabled] = useState(false);
   const [camEnabled, setCamEnabled] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -304,25 +342,31 @@ export function useWebRTC({
       peerSendersRef.current.set(peerId, senders);
     }
 
-    const micTrack = activeMicStreamRef.current?.getAudioTracks()[0] || null;
-    if (micTrack && activeMicStreamRef.current && !senders.mic) {
-      senders.mic = pc.addTrack(micTrack, activeMicStreamRef.current);
-    }
-
-    const camTrack = activeCamStreamRef.current?.getVideoTracks()[0] || null;
-    if (camTrack && activeCamStreamRef.current && !senders.cam) {
-      senders.cam = pc.addTrack(camTrack, activeCamStreamRef.current);
-    }
-
-    if (activeScreenStreamRef.current) {
-      const sVideo = activeScreenStreamRef.current.getVideoTracks()[0] || null;
-      if (sVideo && !senders.screenVideo) {
-        senders.screenVideo = pc.addTrack(sVideo, activeScreenStreamRef.current);
+    // addTrack pode lançar exceção (ex.: faixa já terminada); isto corre dentro de efeitos
+    // do React, e uma exceção aqui fazia cair o ecrã inteiro da sala.
+    try {
+      const micTrack = activeMicStreamRef.current?.getAudioTracks()[0] || null;
+      if (micTrack && activeMicStreamRef.current && !senders.mic) {
+        senders.mic = pc.addTrack(micTrack, activeMicStreamRef.current);
       }
-      const sAudio = activeScreenStreamRef.current.getAudioTracks()[0] || null;
-      if (sAudio && !senders.screenAudio) {
-        senders.screenAudio = pc.addTrack(sAudio, activeScreenStreamRef.current);
+
+      const camTrack = activeCamStreamRef.current?.getVideoTracks()[0] || null;
+      if (camTrack && activeCamStreamRef.current && !senders.cam) {
+        senders.cam = pc.addTrack(camTrack, activeCamStreamRef.current);
       }
+
+      if (activeScreenStreamRef.current) {
+        const sVideo = activeScreenStreamRef.current.getVideoTracks()[0] || null;
+        if (sVideo && !senders.screenVideo) {
+          senders.screenVideo = pc.addTrack(sVideo, activeScreenStreamRef.current);
+        }
+        const sAudio = activeScreenStreamRef.current.getAudioTracks()[0] || null;
+        if (sAudio && !senders.screenAudio) {
+          senders.screenAudio = pc.addTrack(sAudio, activeScreenStreamRef.current);
+        }
+      }
+    } catch (err) {
+      console.warn(`Failed attaching local tracks to peer ${peerId}:`, err);
     }
   }, []);
 
@@ -375,7 +419,7 @@ export function useWebRTC({
         return existing;
       }
 
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
       pcsRef.current.set(peerId, pc);
       peerSendersRef.current.set(peerId, {});
       peerStreamBucketsRef.current.set(peerId, new Map());
@@ -504,8 +548,35 @@ export function useWebRTC({
   );
 
   // Sync peer connections with room participants
+  const appliedEpochRef = useRef(0);
   useEffect(() => {
-    if (!localUid || !roomId) return;
+    // Só criar ligações depois de o servidor confirmar a entrada na sala.
+    // Antes, as ofertas eram enviadas cedo demais, o servidor deitava-as fora e
+    // alguns pares ficavam em "Connecting peer..." para sempre.
+    if (!localUid || !roomId || !sessionEpoch) return;
+
+    if (appliedEpochRef.current !== sessionEpoch) {
+      const isReconnect = appliedEpochRef.current !== 0;
+      appliedEpochRef.current = sessionEpoch;
+      if (isReconnect) {
+        // Reentrámos (WebSocket caiu e voltou): os outros já fecharam as ligações antigas
+        for (const peerId of Array.from(pcsRef.current.keys())) {
+          closePeer(peerId);
+        }
+      }
+      // O servidor repõe o nosso estado (mic desligado, etc.) ao reentrar: voltar a anunciá-lo
+      const screenStream = activeScreenStreamRef.current;
+      sendSignal({
+        type: 'media:state',
+        micMuted: !micEnabledRef.current,
+        camEnabled: camEnabledRef.current,
+        camStreamId: activeCamStreamRef.current?.id || '',
+        screenSharing: Boolean(screenStream),
+        screenHasAudio: Boolean(screenStream && screenStream.getAudioTracks().length > 0),
+        screenStreamId: screenStream?.id || '',
+      });
+    }
+
     const remoteIds = new Set(participants.filter((p) => p.uid !== localUid).map((p) => p.uid));
 
     // Close removed peers
@@ -521,7 +592,7 @@ export function useWebRTC({
         ensurePeerConnection(peerId);
       }
     }
-  }, [closePeer, ensurePeerConnection, localUid, participants, roomId]);
+  }, [closePeer, ensurePeerConnection, localUid, participants, roomId, sendSignal, sessionEpoch]);
 
   const handleSignalingEvent = useCallback(
     (event: { type: string; fromUid?: string; payload?: unknown }) => {
@@ -699,11 +770,7 @@ export function useWebRTC({
       }
 
       try {
-        const raw = await navigator.mediaDevices.getUserMedia({
-          video: selectedCamId
-            ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { width: { ideal: 1280 }, height: { ideal: 720 } },
-        });
+        const raw = await openCamera(selectedCamId);
         rawCamStreamRef.current = raw;
         let outgoing = raw;
         if (videoFilter !== 'none') {
@@ -899,11 +966,7 @@ export function useWebRTC({
       rawCamStreamRef.current?.getTracks().forEach((t) => t.stop());
       videoProcRef.current.dispose();
       try {
-        const raw = await navigator.mediaDevices.getUserMedia({
-          video: deviceId
-            ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { width: { ideal: 1280 }, height: { ideal: 720 } },
-        });
+        const raw = await openCamera(deviceId);
         rawCamStreamRef.current = raw;
         const outgoing = videoFilter === 'none' ? raw : await videoProcRef.current.attach(raw, videoFilter);
         activeCamStreamRef.current = outgoing;
@@ -956,6 +1019,7 @@ export function useWebRTC({
       closePeer(peerId);
     }
 
+    appliedEpochRef.current = 0;
     setLocalCamStream(null);
     setLocalScreenStream(null);
     setPeerEntries({});

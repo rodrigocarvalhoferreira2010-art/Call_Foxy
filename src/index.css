@@ -64,3 +64,55 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- Ecrã cheio (partilha de ecrã e vídeos) ---------- */
+/* Regras separadas: se um navegador não conhecer um dos seletores, não ignora as outras */
+.cf-fs:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background: #000;
+}
+.cf-fs:-webkit-full-screen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background: #000;
+}
+.cf-fs:fullscreen .cf-fs-media {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+.cf-fs:-webkit-full-screen .cf-fs-media {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+.cf-fs:fullscreen video {
+  object-fit: contain !important;
+}
+.cf-fs:-webkit-full-screen video {
+  object-fit: contain !important;
+}
+
+/* ---------- Telemóvel ---------- */
+@media (max-width: 640px) {
+  /* O iPhone faz zoom automático em campos com letra < 16px e desalinha a página */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+html,
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}

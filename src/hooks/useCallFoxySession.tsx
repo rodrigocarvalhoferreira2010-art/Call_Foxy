@@ -57,7 +57,9 @@ interface CallFoxyContextValue {
   joinRoom: (options: { roomId?: string; passcode?: string; inviteCode?: string }) => Promise<boolean>;
   leaveRoom: () => void;
   sendChatMessage: (content: string) => void;
-  updateProfile: (patch: Partial<UserIdentity>) => Promise<UserIdentity | null>;
+  updateProfile: (patch: Partial<UserIdentity>, options?: { silent?: boolean }) => Promise<UserIdentity | null>;
+  /** Volume / silenciar efeitos: muda já no ecrã e grava no servidor sem notificações */
+  setSoundboardPrefs: (patch: { soundboardVolume?: number; soundboardMuted?: boolean }) => void;
   uploadAvatar: (file: File) => Promise<string | null>;
   refreshSounds: () => Promise<void>;
   uploadSound: (file: File, meta: { title: string; category: string; isShared: boolean }) => Promise<SoundboardClip | null>;
@@ -70,9 +72,81 @@ interface CallFoxyContextValue {
   registerModForceListener: (fn: (event: { action: 'mute' | 'disable-cam'; by: string }) => void) => () => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
   refreshActiveRoomDetails: () => Promise<void>;
+  /** Aumenta sempre que o servidor confirma (re)entrada na sala; o WebRTC recria as ligações. */
+  roomEpoch: number;
+  iceServers: RTCIceServer[] | undefined;
 }
 
 const CallFoxyContext = createContext<CallFoxyContextValue | null>(null);
+
+// Ler JSON sem rebentar: quando o Render está a "acordar" ou dá erro 502 devolve HTML,
+// e o res.json() lançava uma exceção que deixava botões presos e ecrãs a meio.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readJson(res: Response): Promise<any> {
+  try {
+    return await res.json();
+  } catch {
+    return { error: res.ok ? 'Unexpected server response.' : `Server error (${res.status}). Try again in a moment.` };
+  }
+}
+
+// Reduz fotos para 512px em JPEG antes de enviar (fotos do telemóvel passam facilmente de 1,5 MB)
+async function compressAvatarImage(file: File): Promise<string> {
+  const readAsDataUrl = (blob: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  try {
+    const bitmapUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = bitmapUrl;
+      });
+      const max = 512;
+      const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no canvas');
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', 0.86);
+    } finally {
+      URL.revokeObjectURL(bitmapUrl);
+    }
+  } catch {
+    // O navegador não conseguiu abrir a imagem (ex.: HEIC no Chrome): enviar o original
+    return readAsDataUrl(file);
+  }
+}
+
+export const MAX_SOUND_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+
+// Guardar a sessão de convidado para não a perder ao atualizar a página
+const GUEST_TOKEN_KEY = 'callfoxy_guest_token';
+function readStoredGuestToken(): string | null {
+  try {
+    return window.localStorage.getItem(GUEST_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+function storeGuestToken(value: string | null): void {
+  try {
+    if (value) window.localStorage.setItem(GUEST_TOKEN_KEY, value);
+    else window.localStorage.removeItem(GUEST_TOKEN_KEY);
+  } catch {
+    // localStorage indisponível (modo privado, etc.)
+  }
+}
 
 export function useCallFoxy() {
   const ctx = useContext(CallFoxyContext);
@@ -83,8 +157,12 @@ export function useCallFoxy() {
 export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [guestToken, setGuestToken] = useState<string | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [guestToken, setGuestToken] = useState<string | null>(() => readStoredGuestToken());
+  const [token, setToken] = useState<string | null>(() => readStoredGuestToken());
+  // Enquanto validamos a sessão de convidado guardada, não mostrar o ecrã de login
+  const [guestRestoring, setGuestRestoring] = useState<boolean>(() => Boolean(readStoredGuestToken()));
+  const [roomEpoch, setRoomEpoch] = useState(0);
+  const [iceServers, setIceServers] = useState<RTCIceServer[] | undefined>(undefined);
   const [user, setUser] = useState<UserIdentity | null>(null);
 
   const [activeSection, setActiveSection] = useState<ActiveNavSection>('home');
@@ -114,10 +192,16 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   const signalListenersRef = useRef<Set<(event: { type: string; fromUid?: string; payload?: unknown }) => void>>(new Set());
   const modListenersRef = useRef<Set<(event: { action: 'mute' | 'disable-cam'; by: string }) => void>>(new Set());
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  // Som a tocar agora e se veio da sala (para o "parar" chegar a toda a gente)
+  const playingInfoRef = useRef<{ soundId: string; fromRoom: boolean } | null>(null);
+  const prefsSaveTimerRef = useRef<number | null>(null);
 
   const pushToast = useCallback((tone: ToastItem['tone'], message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-4), { id, tone, message }]);
+    // Não repetir a mesma notificação enquanto ainda está no ecrã
+    setToasts((prev) =>
+      prev.some((t) => t.message === message && t.tone === tone) ? prev : [...prev.slice(-3), { id, tone, message }]
+    );
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
@@ -139,7 +223,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Soundboard audio playback helper
-  const playLocalAudioUrl = useCallback((sound: SoundboardClip) => {
+  const playLocalAudioUrl = useCallback((sound: SoundboardClip, fromRoom = false) => {
     const curUser = userRef.current;
     if (curUser?.soundboardMuted) return;
 
@@ -150,27 +234,68 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     const audio = new Audio(sound.fileUrl);
     audio.volume = curUser?.soundboardVolume ?? 0.8;
     audioPlayerRef.current = audio;
+    playingInfoRef.current = { soundId: sound.id, fromRoom };
     setPlayingSoundId(sound.id);
-    audio.onended = () => {
-      setPlayingSoundId(null);
-      audioPlayerRef.current = null;
+    const clear = () => {
+      if (audioPlayerRef.current === audio) {
+        audioPlayerRef.current = null;
+        playingInfoRef.current = null;
+        setPlayingSoundId(null);
+      }
     };
-    audio.onerror = () => {
-      setPlayingSoundId(null);
-      audioPlayerRef.current = null;
-    };
-    audio.play().catch(() => {
-      setPlayingSoundId(null);
-    });
+    audio.onended = clear;
+    audio.onerror = clear;
+    audio.play().catch(clear);
   }, []);
 
-  const stopSoundClip = useCallback(() => {
+  // Pára só aqui (usado quando outra pessoa pára o som ou quando silencias)
+  const stopLocalAudio = useCallback(() => {
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
       audioPlayerRef.current.currentTime = 0;
       audioPlayerRef.current = null;
     }
+    playingInfoRef.current = null;
     setPlayingSoundId(null);
+  }, []);
+
+  // Botão "parar": se o som foi tocado na sala, pede ao servidor para o parar para todos.
+  // (Antes só parava para quem carregava; os outros continuavam a ouvir.)
+  const stopSoundClip = useCallback(() => {
+    const info = playingInfoRef.current;
+    if (info?.fromRoom && activeRoomRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'soundboard:stop', soundId: info.soundId }));
+    }
+    stopLocalAudio();
+  }, [stopLocalAudio]);
+
+  // Restaurar a sessão de convidado guardada (antes, atualizar a página fazia logout
+  // e criava um convidado novo, perdendo as salas e os sons desse utilizador)
+  useEffect(() => {
+    const stored = readStoredGuestToken();
+    if (!stored) return;
+    let cancelled = false;
+    fetch('/api/profiles/me', { headers: { Authorization: `Bearer ${stored}` } })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          const data = await readJson(res);
+          setUser((prev) => prev ?? data.profile);
+        } else if (res.status === 401 || res.status === 403) {
+          // Token expirado ou o servidor mudou o SESSION_SECRET.
+          // (Não limpar noutros erros, ex.: 502 enquanto o Render está a arrancar.)
+          storeGuestToken(null);
+          setGuestToken(null);
+          setToken((prev) => (prev === stored ? null : prev));
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setGuestRestoring(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Listen to Firebase Auth state
@@ -191,8 +316,9 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
               body: JSON.stringify({ guestToken }),
             });
             setGuestToken(null);
+            storeGuestToken(null);
             if (upgradeRes.ok) {
-              const data = await upgradeRes.json();
+              const data = await readJson(upgradeRes);
               setToken(idToken);
               setUser(data.profile);
               await syncFirebaseUserProfile(data.profile).catch(() => undefined);
@@ -207,7 +333,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (profileRes.ok) {
-            const data = await profileRes.json();
+            const data = await readJson(profileRes);
             setUser(data.profile);
             await syncFirebaseUserProfile(data.profile).catch(() => undefined);
           }
@@ -238,8 +364,11 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser]);
 
   // Persistent WebSocket Connection
+  // Só depende de "há sessão ou não". Antes dependia do próprio token, por isso a renovação
+  // do token do Firebase (de 45 em 45 min) fechava o socket e tirava toda a gente da chamada.
+  const hasToken = Boolean(token);
   useEffect(() => {
-    if (!token) {
+    if (!hasToken) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -271,12 +400,17 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         }
 
         const t = msg.type as string;
-        if (t === 'auth:ok') {
+        if (t === 'auth:refreshed') {
+          // Token renovado no mesmo socket; nada a fazer
+        } else if (t === 'auth:ok') {
           setWsStatus('connected');
           if (activeRoomRef.current) {
             ws.send(JSON.stringify({ type: 'room:join', roomId: activeRoomRef.current.id }));
           }
         } else if (t === 'room:joined') {
+          // O servidor (re)colocou-nos na sala: os outros fecharam as ligações antigas connosco,
+          // por isso o WebRTC tem de as recriar (ver roomEpoch em useWebRTC)
+          setRoomEpoch((e) => e + 1);
           if (msg.room) setActiveRoom(msg.room as RoomSummary);
           if (Array.isArray(msg.participants)) setParticipants(msg.participants as RoomParticipantState[]);
           if (Array.isArray(msg.messages)) setMessages(msg.messages as ChatMessage[]);
@@ -311,10 +445,14 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           const sound = msg.sound as SoundboardClip;
           const triggeredBy = msg.triggeredBy as string;
           if (sound) {
-            playLocalAudioUrl(sound);
+            playLocalAudioUrl(sound, true);
             if (msg.triggeredByUid !== userRef.current?.uid) {
               pushToast('info', `${triggeredBy} played "${sound.title}"`);
             }
+          }
+        } else if (t === 'soundboard:stopped') {
+          if (playingInfoRef.current && playingInfoRef.current.soundId === msg.soundId) {
+            stopLocalAudio();
           }
         } else if (t === 'soundboard:error' || t === 'chat:error' || t === 'room:error') {
           pushToast('error', String(msg.error || 'Action failed.'));
@@ -326,6 +464,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (t === 'room:closed' || t === 'room:kicked' || t === 'room:banned') {
           pushToast('warning', String(msg.reason || 'Disconnected from room.'));
+          setRoomEpoch(0);
           setActiveRoom(null);
           setParticipants([]);
           setMessages([]);
@@ -363,7 +502,21 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [playLocalAudioUrl, pushToast, token]);
+  }, [hasToken, playLocalAudioUrl, pushToast, stopLocalAudio]);
+
+  // Token renovado: re-autenticar no socket aberto em vez de o recriar
+  const lastSentTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!token || !ws || ws.readyState !== WebSocket.OPEN) {
+      lastSentTokenRef.current = token;
+      return;
+    }
+    if (lastSentTokenRef.current !== null && lastSentTokenRef.current !== token) {
+      ws.send(JSON.stringify({ type: 'auth', token }));
+    }
+    lastSentTokenRef.current = token;
+  }, [token]);
 
   const sendWsMessage = useCallback((payload: Record<string, unknown>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -397,7 +550,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiFetch('/api/rooms');
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJson(res);
         setRooms(data.rooms || []);
       }
     } finally {
@@ -409,17 +562,23 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (!tokenRef.current) return;
     const res = await apiFetch('/api/soundboard');
     if (res.ok) {
-      const data = await res.json();
+      const data = await readJson(res);
       setSounds(data.sounds || []);
     }
   }, [apiFetch]);
 
   useEffect(() => {
-    if (token) {
+    if (hasToken) {
       refreshRooms();
       refreshSounds();
+      apiFetch('/api/ice-servers')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.iceServers)) setIceServers(data.iceServers as RTCIceServer[]);
+        })
+        .catch(() => undefined);
     }
-  }, [refreshRooms, refreshSounds, token]);
+  }, [apiFetch, hasToken, refreshRooms, refreshSounds]);
 
   const enterAsGuest = useCallback(
     async (username: string) => {
@@ -428,11 +587,12 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         throw new Error(data.error || 'Could not start guest session.');
       }
       setGuestToken(data.token);
+      storeGuestToken(data.token);
       setToken(data.token);
       setUser(data.profile);
       pushToast('success', `Entered CallFoxy as guest "${data.profile.username}".`);
@@ -456,11 +616,13 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (activeRoomRef.current) {
       sendWsMessage({ type: 'room:leave' });
     }
-    stopSoundClip();
+    stopLocalAudio();
     setActiveRoom(null);
     setParticipants([]);
     setMessages([]);
+    setRoomEpoch(0);
     setGuestToken(null);
+    storeGuestToken(null);
     setToken(null);
     setUser(null);
     setActiveSection('home');
@@ -468,7 +630,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       await signOutFirebase();
     }
     pushToast('info', 'Signed out of CallFoxy.');
-  }, [firebaseUser, pushToast, sendWsMessage, stopSoundClip]);
+  }, [firebaseUser, pushToast, sendWsMessage, stopLocalAudio]);
 
   const createRoom = useCallback(
     async (payload: Record<string, unknown>): Promise<RoomSummary | null> => {
@@ -476,7 +638,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         pushToast('error', data.error || 'Could not create room.');
         return null;
@@ -498,12 +660,13 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         body: JSON.stringify(options),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         pushToast('error', data.error || 'Unable to join room.');
         return false;
       }
       const room = data.room as RoomSummary;
+      setRoomEpoch(0);
       setActiveRoom(room);
       setActiveRoomInviteCode(data.inviteCode || null);
       setParticipants(data.participants || []);
@@ -521,7 +684,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (!activeRoomRef.current) return;
     const res = await apiFetch(`/api/rooms/${activeRoomRef.current.id}`);
     if (res.ok) {
-      const data = await res.json();
+      const data = await readJson(res);
       setActiveRoom(data.room);
       if (data.inviteCode) setActiveRoomInviteCode(data.inviteCode);
       if (data.invitations) setInvitations(data.invitations);
@@ -531,6 +694,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
 
   const leaveRoom = useCallback(() => {
     sendWsMessage({ type: 'room:leave' });
+    setRoomEpoch(0);
     setActiveRoom(null);
     setActiveRoomInviteCode(null);
     setParticipants([]);
@@ -549,41 +713,63 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProfile = useCallback(
-    async (patch: Partial<UserIdentity>): Promise<UserIdentity | null> => {
+    async (patch: Partial<UserIdentity>, options?: { silent?: boolean }): Promise<UserIdentity | null> => {
       const res = await apiFetch('/api/profiles/me', {
         method: 'PUT',
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         pushToast('error', data.error || 'Could not update profile.');
         return null;
       }
       setUser(data.profile);
       await syncFirebaseUserProfile(data.profile).catch(() => undefined);
-      pushToast('success', 'Profile saved.');
+      if (!options?.silent) pushToast('success', 'Profile saved.');
       return data.profile;
     },
     [apiFetch, pushToast]
   );
 
+  const setSoundboardPrefs = useCallback(
+    (patch: { soundboardVolume?: number; soundboardMuted?: boolean }) => {
+      // 1) muda já no ecrã e no som que está a tocar
+      setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+      if (typeof patch.soundboardVolume === 'number' && audioPlayerRef.current) {
+        audioPlayerRef.current.volume = Math.max(0, Math.min(1, patch.soundboardVolume));
+      }
+      if (patch.soundboardMuted) stopLocalAudio();
+      // 2) grava no servidor só quando o utilizador pára de mexer, sem notificação
+      if (prefsSaveTimerRef.current) window.clearTimeout(prefsSaveTimerRef.current);
+      prefsSaveTimerRef.current = window.setTimeout(() => {
+        prefsSaveTimerRef.current = null;
+        const cur = userRef.current;
+        if (!cur) return;
+        apiFetch('/api/profiles/me', {
+          method: 'PUT',
+          body: JSON.stringify({ soundboardVolume: cur.soundboardVolume, soundboardMuted: cur.soundboardMuted }),
+        }).catch(() => undefined);
+      }, 700);
+    },
+    [apiFetch, stopLocalAudio]
+  );
+
   const uploadAvatar = useCallback(
     async (file: File): Promise<string | null> => {
-      if (file.size > 1.5 * 1024 * 1024) {
-        pushToast('error', 'Avatar image must be smaller than 1.5 MB.');
+      if (!file.type.startsWith('image/') && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)) {
+        pushToast('error', 'Choose an image file (JPG, PNG or WebP).');
         return null;
       }
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      const dataUrl = await compressAvatarImage(file);
+      if (dataUrl.length > 2 * 1024 * 1024) {
+        pushToast('error', 'This image could not be compressed. Try a JPG or PNG under 1.5 MB.');
+        return null;
+      }
       const res = await apiFetch('/api/uploads/avatar', {
         method: 'POST',
         body: JSON.stringify({ dataBase64: dataUrl }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         pushToast('error', data.error || 'Avatar upload failed.');
         return null;
@@ -601,8 +787,8 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       file: File,
       meta: { title: string; category: string; isShared: boolean }
     ): Promise<SoundboardClip | null> => {
-      if (file.size > 3 * 1024 * 1024) {
-        pushToast('error', 'Audio file exceeds 3 MB limit.');
+      if (file.size > MAX_SOUND_UPLOAD_BYTES) {
+        pushToast('error', 'Audio file exceeds the 10 MB limit.');
         return null;
       }
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -621,7 +807,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           dataBase64: dataUrl,
         }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok) {
         pushToast('error', data.error || 'Could not upload audio clip.');
         return null;
@@ -641,7 +827,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({ isShared }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJson(res);
         setSounds((prev) => prev.map((s) => (s.id === soundId ? data.sound : s)));
       }
     },
@@ -674,7 +860,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   return (
     <CallFoxyContext.Provider
       value={{
-        authReady,
+        authReady: authReady && !guestRestoring,
         user,
         firebaseUser,
         token,
@@ -705,6 +891,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         leaveRoom,
         sendChatMessage,
         updateProfile,
+        setSoundboardPrefs,
         uploadAvatar,
         refreshSounds,
         uploadSound,
@@ -717,6 +904,8 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         registerModForceListener,
         apiFetch,
         refreshActiveRoomDetails,
+        roomEpoch,
+        iceServers,
       }}
     >
       {children}

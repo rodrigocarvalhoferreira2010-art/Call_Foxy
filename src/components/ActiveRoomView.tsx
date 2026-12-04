@@ -6,6 +6,8 @@ import {
   Crown,
   KeyRound,
   Lock,
+  Maximize2,
+  Minimize2,
   MessageSquare,
   Mic,
   MicOff,
@@ -21,6 +23,7 @@ import {
   UserMinus,
   Users,
   Video,
+  Volume2,
   VideoOff,
   Wifi,
   WifiOff,
@@ -34,9 +37,23 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { syncMessageToFirestore, syncRoomToFirestore, deleteRoomFromFirestore } from '../firebase';
 import type { RoomTheme } from '../utils/validation';
 
+const DEFAULT_AVATAR = '/src/assets/images/avatar_fox_orange_1796410113166.jpg';
+const AUTOPLAY_BLOCKED_EVENT = 'callfoxy:autoplay-blocked';
+
+// Se o navegador (sobretudo no telemóvel) bloquear a reprodução automática, avisar a sala
+// para mostrar o botão "Tocar para ativar o som" em vez de ficar em silêncio/imagem parada.
+function playMediaElement(el: HTMLMediaElement) {
+  el.play().catch((err: unknown) => {
+    const name = err instanceof DOMException ? err.name : '';
+    if (name === 'NotAllowedError') {
+      window.dispatchEvent(new Event(AUTOPLAY_BLOCKED_EVENT));
+    }
+  });
+}
+
 function StreamVideo({
   stream,
-  muted = false,
+  muted = true,
   className = '',
 }: {
   stream: MediaStream | null;
@@ -45,27 +62,87 @@ function StreamVideo({
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream;
-      if (stream) {
-        ref.current.play().catch(() => undefined);
-      }
-    }
-  }, [stream]);
+    const el = ref.current;
+    if (!el) return;
+    // O React nem sempre aplica "muted" antes do play(); no iPhone isso bloqueava o vídeo
+    el.muted = muted;
+    if (muted) el.setAttribute('muted', '');
+    el.srcObject = stream;
+    if (stream) playMediaElement(el);
+  }, [stream, muted]);
   return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
 }
 
 function StreamAudio({ stream, kind }: { stream: MediaStream | null; kind?: 'media' | 'screen' }) {
   const ref = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream;
-      if (stream) {
-        ref.current.play().catch(() => undefined);
-      }
-    }
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    if (stream) playMediaElement(el);
   }, [stream]);
   return <audio ref={ref} autoPlay playsInline data-peer-audio={kind} className="hidden" />;
+}
+
+// Foto de perfil com recurso: se a imagem falhar (ex.: ficheiro apagado no servidor), mostra a raposa
+function AvatarImg({ src, alt, className }: { src?: string; alt: string; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  return (
+    <img
+      src={!src || failed ? DEFAULT_AVATAR : src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
+// Ecrã cheio: usa a API normal; no iPhone (que não a tem para <div>) usa o ecrã cheio do próprio vídeo
+function toggleFullscreen(container: HTMLElement | null) {
+  if (!container) return;
+  const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+  const current = document.fullscreenElement || doc.webkitFullscreenElement;
+  if (current) {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => undefined);
+    else doc.webkitExitFullscreen?.();
+    return;
+  }
+  const el = container as HTMLElement & { webkitRequestFullscreen?: () => void };
+  if (el.requestFullscreen) {
+    el.requestFullscreen()
+      .then(() => {
+        // Em telemóveis, rodar para horizontal quando possível
+        const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+        orientation?.lock?.('landscape').catch(() => undefined);
+      })
+      .catch(() => undefined);
+    return;
+  }
+  if (el.webkitRequestFullscreen) {
+    el.webkitRequestFullscreen();
+    return;
+  }
+  const video = container.querySelector('video') as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+  video?.webkitEnterFullscreen?.();
+}
+
+function useIsFullscreen(): Element | null {
+  const [el, setEl] = useState<Element | null>(null);
+  useEffect(() => {
+    const update = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      setEl(document.fullscreenElement || doc.webkitFullscreenElement || null);
+    };
+    document.addEventListener('fullscreenchange', update);
+    document.addEventListener('webkitfullscreenchange', update);
+    return () => {
+      document.removeEventListener('fullscreenchange', update);
+      document.removeEventListener('webkitfullscreenchange', update);
+    };
+  }, []);
+  return el;
 }
 
 const EMOJI_SHORTCUTS = ['👋', '🔥', '🎧', '🎉', '👍', '😂'];
@@ -89,7 +166,24 @@ export function ActiveRoomView() {
     pushToast,
     apiFetch,
     refreshActiveRoomDetails,
+    roomEpoch,
+    iceServers,
   } = useCallFoxy();
+
+  const fullscreenEl = useIsFullscreen();
+  const spotlightRef = useRef<HTMLDivElement | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  useEffect(() => {
+    const onBlocked = () => setAudioBlocked(true);
+    window.addEventListener(AUTOPLAY_BLOCKED_EVENT, onBlocked);
+    return () => window.removeEventListener(AUTOPLAY_BLOCKED_EVENT, onBlocked);
+  }, []);
+  const unlockAudio = () => {
+    document.querySelectorAll<HTMLMediaElement>('audio[data-peer-audio], video').forEach((el) => {
+      el.play().catch(() => undefined);
+    });
+    setAudioBlocked(false);
+  };
 
   const [rightTab, setRightTab] = useState<'chat' | 'soundboard' | 'effects'>('chat');
   const [mobilePanel, setMobilePanel] = useState<'stage' | 'participants' | 'drawer'>('stage');
@@ -123,6 +217,8 @@ export function ActiveRoomView() {
     preferredVideoInput: user?.preferredVideoInput,
     sendSignal: sendWsMessage,
     onError: (msg) => pushToast('error', msg),
+    iceServers,
+    sessionEpoch: roomEpoch,
   });
 
   const { handleSignalingEvent, toggleMic, toggleCam } = webrtc;
@@ -340,7 +436,9 @@ export function ActiveRoomView() {
           : 'from-[#FF6B2C] via-[#EC4899] to-[#8B5CF6]';
 
   return (
-    <div className="h-[calc(100vh-4rem)] bg-[#0B0C10] flex flex-col overflow-hidden">
+    // 100dvh em vez de 100vh: no telemóvel o 100vh inclui a barra do navegador e a barra
+    // de controlos (micro/câmara) ficava escondida por baixo do ecrã
+    <div className="h-[calc(100dvh-4rem)] bg-[#0B0C10] flex flex-col overflow-hidden">
       {/* Room Header Bar */}
       <div className={`h-1 w-full bg-gradient-to-r ${themeLine} shrink-0`} />
       <div className="bg-[#13151C] border-b border-white/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -388,7 +486,7 @@ export function ActiveRoomView() {
             className="px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <KeyRound className="w-3.5 h-3.5 text-orange-400" />
-            <span>Invite</span>
+            <span className="hidden sm:inline">Invite</span>
           </button>
 
           {isHost && (
@@ -401,7 +499,7 @@ export function ActiveRoomView() {
               className="px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Settings2 className="w-3.5 h-3.5 text-pink-400" />
-              <span>Host Controls</span>
+              <span className="hidden sm:inline">Host Controls</span>
             </button>
           )}
 
@@ -487,10 +585,9 @@ export function ActiveRoomView() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <img
-                        src={p.avatarUrl || '/src/assets/images/avatar_fox_orange_1796410113166.jpg'}
+                      <AvatarImg
+                        src={p.avatarUrl}
                         alt={`${p.username} avatar`}
-                        referrerPolicy="no-referrer"
                         className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/10"
                       />
                       <div className="min-w-0">
@@ -589,20 +686,53 @@ export function ActiveRoomView() {
             </React.Fragment>
           ))}
 
-          <div className={`flex-1 overflow-y-auto p-4 flex flex-col gap-4 ${participants.length <= 1 && !activeScreenShare ? 'justify-center' : ''}`}>
+          <div className={`flex-1 overflow-y-auto p-3 sm:p-4 flex flex-col gap-4 ${participants.length <= 1 && !activeScreenShare ? 'justify-center' : ''}`}>
+            {audioBlocked && (
+              <button
+                type="button"
+                onClick={unlockAudio}
+                className="self-center px-4 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-lg animate-pulse"
+              >
+                <Volume2 className="w-4 h-4" />
+                <span>Tap to enable audio</span>
+              </button>
+            )}
+
             {/* Prominent Screen Share Spotlight */}
             {activeScreenShare && (
-              <div className="bg-[#13151C] border border-orange-500/40 rounded-2xl overflow-hidden">
+              <div
+                ref={spotlightRef}
+                onDoubleClick={() => toggleFullscreen(spotlightRef.current)}
+                className="cf-fs bg-[#13151C] border border-orange-500/40 rounded-2xl overflow-hidden"
+              >
                 <div className="px-4 py-2.5 border-b border-white/8 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                    <Monitor className="w-4 h-4 text-orange-400" />
-                    <span>{activeScreenShare.username} is sharing screen</span>
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white min-w-0">
+                    <Monitor className="w-4 h-4 text-orange-400 shrink-0" />
+                    <span className="truncate">{activeScreenShare.username} is sharing screen</span>
                   </div>
-                  <span className="text-[11px] text-zinc-400">
-                    {activeScreenShare.hasAudio ? 'Screen + Audio Track' : 'Video Only (no audio shared)'}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="hidden sm:inline text-[11px] text-zinc-400">
+                      {activeScreenShare.hasAudio ? 'Screen + Audio Track' : 'Video Only (no audio shared)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleFullscreen(spotlightRef.current)}
+                      aria-label={fullscreenEl ? 'Exit fullscreen' : 'Fullscreen'}
+                      title={fullscreenEl ? 'Exit fullscreen' : 'Fullscreen'}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {fullscreenEl && fullscreenEl === spotlightRef.current ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {fullscreenEl && fullscreenEl === spotlightRef.current ? 'Exit' : 'Fullscreen'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                <div className="bg-black aspect-video w-full">
+                <div className="cf-fs-media bg-black aspect-video w-full">
                   <StreamVideo
                     stream={activeScreenShare.stream}
                     muted={true}
@@ -633,22 +763,35 @@ export function ActiveRoomView() {
                 return (
                   <div
                     key={p.uid}
-                    className={`relative rounded-2xl overflow-hidden bg-[#13151C] border aspect-video flex items-center justify-center ${
+                    onDoubleClick={(e) => hasLiveVideo && toggleFullscreen(e.currentTarget)}
+                    className={`cf-fs group relative rounded-2xl overflow-hidden bg-[#13151C] border aspect-video flex items-center justify-center ${
                       p.speaking ? 'border-emerald-500' : 'border-white/8'
                     }`}
                   >
+                    {hasLiveVideo && (
+                      <button
+                        type="button"
+                        onClick={(e) => toggleFullscreen(e.currentTarget.parentElement)}
+                        aria-label={`Fullscreen ${p.username}`}
+                        title="Fullscreen"
+                        className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-black/55 text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {hasLiveVideo && videoStream ? (
                       <StreamVideo
                         stream={videoStream}
-                        muted={isSelf}
+                        // Sempre sem som: o áudio dos outros já toca no <StreamAudio> acima.
+                        // Antes, com a câmara ligada, a voz tocava duas vezes (vídeo + áudio).
+                        muted={true}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <div className="flex flex-col items-center gap-2.5 p-4 text-center">
-                        <img
-                          src={p.avatarUrl || '/src/assets/images/avatar_fox_orange_1796410113166.jpg'}
+                        <AvatarImg
+                          src={p.avatarUrl}
                           alt={`${p.username} avatar`}
-                          referrerPolicy="no-referrer"
                           className="w-16 h-16 rounded-2xl object-cover border border-white/10"
                         />
                         <div>
@@ -688,7 +831,7 @@ export function ActiveRoomView() {
           </div>
 
           {/* Bottom Media Control Dock */}
-          <div className="bg-[#13151C] border-t border-white/8 px-4 py-3 flex flex-wrap items-center justify-center gap-2.5 shrink-0">
+          <div className="bg-[#13151C] border-t border-white/8 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => webrtc.toggleMic()}
@@ -700,7 +843,7 @@ export function ActiveRoomView() {
               }`}
             >
               {webrtc.micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-rose-400" />}
-              <span>{webrtc.micEnabled ? 'Mic On' : 'Mic Off'}</span>
+              <span className="hidden min-[380px]:inline">{webrtc.micEnabled ? 'Mic On' : 'Mic Off'}</span>
             </button>
 
             <button
@@ -714,13 +857,15 @@ export function ActiveRoomView() {
               }`}
             >
               {webrtc.camEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4 text-zinc-400" />}
-              <span>{webrtc.camEnabled ? 'Cam On' : 'Cam Off'}</span>
+              <span className="hidden min-[380px]:inline">{webrtc.camEnabled ? 'Cam On' : 'Cam Off'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => webrtc.toggleScreenShare()}
-              disabled={!activeRoom.allowScreenShare && !webrtc.screenSharing}
+              // Telemóveis não permitem partilhar o ecrã a partir do navegador
+              disabled={(!activeRoom.allowScreenShare || !navigator.mediaDevices?.getDisplayMedia) && !webrtc.screenSharing}
+              title={!navigator.mediaDevices?.getDisplayMedia ? 'Screen sharing is not available on this device' : undefined}
               aria-label={webrtc.screenSharing ? 'Stop screen sharing' : 'Share screen'}
               className={`px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
                 webrtc.screenSharing
@@ -729,7 +874,7 @@ export function ActiveRoomView() {
               }`}
             >
               {webrtc.screenSharing ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-              <span>{webrtc.screenSharing ? 'Stop Share' : 'Share Screen'}</span>
+              <span className="hidden min-[380px]:inline">{webrtc.screenSharing ? 'Stop Share' : 'Share Screen'}</span>
             </button>
           </div>
         </section>
@@ -796,10 +941,9 @@ export function ActiveRoomView() {
                         </div>
                       ) : (
                         <div key={m.id} className="flex items-start gap-2.5">
-                          <img
-                            src={m.senderAvatar || '/src/assets/images/avatar_fox_orange_1796410113166.jpg'}
+                          <AvatarImg
+                            src={m.senderAvatar}
                             alt={`${m.senderName} avatar`}
-                            referrerPolicy="no-referrer"
                             className="w-7 h-7 rounded-lg object-cover shrink-0 mt-0.5"
                           />
                           <div className="min-w-0 flex-1">

@@ -266,11 +266,14 @@ export function applyHostRoomUpdate(
     theme?: unknown;
     allowScreenShare?: unknown;
     allowSoundboard?: unknown;
-  }
+  },
+  // Utilizadores que devem manter o acesso se o código/privacidade mudar (ex.: quem está agora na sala)
+  keepAdmittedUids: string[] = []
 ): { ok: true; room: StoredRoom } | { ok: false; status: number; error: string } {
   if (room.hostId !== callerUid) {
     return { ok: false, status: 403, error: 'Only the room host can update room settings.' };
   }
+  const wasPublic = room.isPublic;
 
   const next = validateRoomInput({
     name: patch.name !== undefined ? patch.name : room.name,
@@ -301,6 +304,14 @@ export function applyHostRoomUpdate(
   } else if (typeof patch.passcode === 'string' && patch.passcode.trim().length > 0) {
     room.hasPasscode = true;
     room.passcodeHash = hashPasscode(patch.passcode.trim());
+  }
+
+  // Se o anfitrião mudou o código ou tornou a sala privada, quem entrou antes
+  // não pode continuar a entrar sem o novo código (antes ficavam com acesso para sempre).
+  const passcodeChanged = !patch.clearPasscode && typeof patch.passcode === 'string' && patch.passcode.trim().length > 0;
+  const becamePrivate = wasPublic && !room.isPublic;
+  if (passcodeChanged || becamePrivate) {
+    room.admittedUids = Array.from(new Set([room.hostId, ...keepAdmittedUids]));
   }
 
   room.updatedAt = new Date().toISOString();
@@ -382,7 +393,7 @@ export function validateAudioUploadBuffer(
     return { ok: false, error: 'Uploaded audio file is empty.' };
   }
   if (buffer.length > BLUEPRINT_CONSTRAINTS.SOUND_MAX_BYTES) {
-    return { ok: false, error: 'Audio file exceeds the 3 MB limit.' };
+    return { ok: false, error: 'Audio file exceeds the 10 MB limit.' };
   }
 
   const head = buffer.subarray(0, 12);

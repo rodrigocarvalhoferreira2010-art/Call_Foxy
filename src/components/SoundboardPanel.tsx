@@ -17,7 +17,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
     stopSoundClip,
     toggleShareSound,
     deleteSound,
-    updateProfile,
+    setSoundboardPrefs,
   } = useCallFoxy();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | SoundCategory>('all');
@@ -62,7 +62,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => updateProfile({ soundboardMuted: !user.soundboardMuted })}
+            onClick={() => setSoundboardPrefs({ soundboardMuted: !user.soundboardMuted })}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border cursor-pointer ${
               user.soundboardMuted
                 ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
@@ -92,7 +92,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
             max={1}
             step={0.05}
             value={user.soundboardVolume}
-            onChange={(e) => updateProfile({ soundboardVolume: Number(e.target.value) })}
+            onChange={(e) => setSoundboardPrefs({ soundboardVolume: Number(e.target.value) })}
             className="w-full accent-[#FF6B2C]"
           />
           <span className="text-[11px] font-mono tabular-nums text-zinc-300 w-9 text-right">
@@ -169,7 +169,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
 
           <div className="space-y-1">
             <label htmlFor="sb-file" className="block text-[11px] font-medium text-zinc-300">
-              Audio File (MP3, WAV, OGG, WebM, max 3 MB)
+              Audio File (MP3, WAV, OGG, WebM, max 10 MB)
             </label>
             <input
               id="sb-file"
@@ -234,7 +234,8 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
-                    aria-label={isPlaying ? `Pause ${sound.title}` : `Play ${sound.title}`}
+                    aria-label={isPlaying ? `Stop ${sound.title}` : `Play ${sound.title}`}
+                    title={isPlaying ? 'Stop (for everyone, if you played it in the room or you are the host)' : 'Play'}
                     onClick={() => {
                       if (isPlaying) {
                         stopSoundClip();

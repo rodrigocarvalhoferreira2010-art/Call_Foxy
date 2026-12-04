@@ -42,6 +42,8 @@ function CallFoxyShell() {
     <div className="min-h-screen bg-[#0B0C10] text-[#F4F5F7] flex flex-col">
       <Navbar />
       <div className="flex-1">
+        {/* Um erro numa página já não deita abaixo a app inteira (sessão, ligação, etc.) */}
+        <ErrorBoundary inline resetKey={activeSection}>
         {activeSection === 'room' && activeRoom ? (
           <ActiveRoomView />
         ) : activeSection === 'browse' ? (
@@ -55,6 +57,7 @@ function CallFoxyShell() {
         ) : (
           <HomeView />
         )}
+        </ErrorBoundary>
       </div>
     </div>
   );

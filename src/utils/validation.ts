@@ -17,7 +17,7 @@ export const BLUEPRINT_CONSTRAINTS = {
   INVITE_CODE_PATTERN: /^[A-Z0-9]{6,16}$/,
   SOUND_TITLE_MIN_LEN: 1,
   SOUND_TITLE_MAX_LEN: 48,
-  SOUND_MAX_BYTES: 3 * 1024 * 1024, // 3 MB
+  SOUND_MAX_BYTES: 10 * 1024 * 1024, // 10 MB
 } as const;
 
 export const ALLOWED_THEMES = ['ember', 'aurora', 'midnight', 'crimson'] as const;
