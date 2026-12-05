@@ -16,6 +16,11 @@
           "format": "email",
           "maxLength": 254
         },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "username": {
           "type": "string",
           "minLength": 2,

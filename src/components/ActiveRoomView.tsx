@@ -43,6 +43,7 @@ import {
   type ParticipantFriendStatus,
 } from './ParticipantContextMenu';
 import { syncMessageToFirestore, syncRoomToFirestore, deleteRoomFromFirestore } from '../firebase';
+import { resolveMediaUrl } from '../config/api';
 import type { RoomParticipantState } from '../types/callfoxy';
 import type { RoomTheme } from '../utils/validation';
 
@@ -104,10 +105,11 @@ function StreamAudio({
 
 function AvatarImg({ src, alt, className }: { src?: string; alt: string; className?: string }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
+  const resolved = resolveMediaUrl(src);
+  useEffect(() => setFailed(false), [resolved]);
   return (
     <img
-      src={!src || failed ? DEFAULT_AVATAR : src}
+      src={!resolved || failed ? DEFAULT_AVATAR : resolved}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
@@ -226,7 +228,6 @@ export function ActiveRoomView() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [hostModalOpen, setHostModalOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [dismissDesktopShareHint, setDismissDesktopShareHint] = useState(false);
 
   // Context Menu & Group Invite Modal
   const [contextMenu, setContextMenu] = useState<{
@@ -264,6 +265,10 @@ export function ActiveRoomView() {
     onError: (msg) => pushToast('error', msg),
     iceServers,
     sessionEpoch: roomEpoch,
+    messages: {
+      shareUnsupported: t('room.shareMobileBrowserUnsupported'),
+      sharePermissionDenied: t('room.sharePermissionDenied'),
+    },
   });
 
   const { handleSignalingEvent, toggleMic, toggleCam } = webrtc;
@@ -342,8 +347,6 @@ export function ActiveRoomView() {
 
   const isHost = activeRoom.hostId === user.uid;
   const totalStageTiles = participants.length + screenTiles.length;
-  const supportsScreenShare =
-    typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
   const clearLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -1020,22 +1023,6 @@ export function ActiveRoomView() {
             </div>
           </div>
 
-          {/* Desktop-only Screen Share Hint when unsupported on Mobile/Android WebView */}
-          {!supportsScreenShare && activeRoom.allowScreenShare && !dismissDesktopShareHint && (
-            <div className="bg-[#13151C]/90 border-t border-white/8 px-3 py-1.5 flex items-center justify-center gap-2 text-[11px] text-zinc-400 shrink-0">
-              <Monitor className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <span>{t('room.shareDesktopOnly')}</span>
-              <button
-                type="button"
-                onClick={() => setDismissDesktopShareHint(true)}
-                aria-label={t('common.close')}
-                className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
           {/* Bottom Media Control Dock (always reachable above mobile safe area) */}
           <div className="bg-[#13151C] border-t border-white/8 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 shrink-0">
             <button
@@ -1070,24 +1057,22 @@ export function ActiveRoomView() {
               </span>
             </button>
 
-            {(supportsScreenShare || webrtc.screenSharing) && (
-              <button
-                type="button"
-                onClick={() => webrtc.toggleScreenShare()}
-                disabled={!activeRoom.allowScreenShare && !webrtc.screenSharing}
-                aria-label={webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
-                className={`min-h-11 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
-                  webrtc.screenSharing
-                    ? 'callfoxy-gradient text-white'
-                    : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
-                }`}
-              >
-                {webrtc.screenSharing ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-                <span className="hidden min-[380px]:inline">
-                  {webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => webrtc.toggleScreenShare()}
+              disabled={!activeRoom.allowScreenShare && !webrtc.screenSharing}
+              aria-label={webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
+              className={`min-h-11 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                webrtc.screenSharing
+                  ? 'callfoxy-gradient text-white'
+                  : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
+              }`}
+            >
+              {webrtc.screenSharing ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+              <span className="hidden min-[380px]:inline">
+                {webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
+              </span>
+            </button>
           </div>
         </section>
 

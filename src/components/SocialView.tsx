@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
 import { useLanguage } from '../hooks/useLanguage';
+import { resolveMediaUrl } from '../config/api';
 import type { PublicUserSummary } from '../types/callfoxy';
 
 const DEFAULT_AVATAR = '/src/assets/images/avatar_fox_orange_1796410113166.jpg';
@@ -312,7 +313,7 @@ export function SocialView() {
                           <div className="flex items-center gap-3 min-w-0">
                             <div className="relative shrink-0">
                               <img
-                                src={item.avatarUrl || DEFAULT_AVATAR}
+                                src={resolveMediaUrl(item.avatarUrl) || DEFAULT_AVATAR}
                                 alt={item.username}
                                 referrerPolicy="no-referrer"
                                 className="w-10 h-10 rounded-xl object-cover border border-white/10"
@@ -384,7 +385,7 @@ export function SocialView() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <img
-                        src={req.fromAvatar || DEFAULT_AVATAR}
+                        src={resolveMediaUrl(req.fromAvatar) || DEFAULT_AVATAR}
                         alt={req.fromUsername}
                         referrerPolicy="no-referrer"
                         className="w-10 h-10 rounded-xl object-cover border border-white/10 shrink-0"
@@ -432,7 +433,7 @@ export function SocialView() {
                     <div className="flex items-start gap-3">
                       <div className="relative shrink-0">
                         <img
-                          src={f.avatarUrl || DEFAULT_AVATAR}
+                          src={resolveMediaUrl(f.avatarUrl) || DEFAULT_AVATAR}
                           alt={f.username}
                           referrerPolicy="no-referrer"
                           className="w-11 h-11 rounded-xl object-cover border border-white/10"
@@ -524,7 +525,7 @@ export function SocialView() {
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative shrink-0">
                           <img
-                            src={th.otherUser.avatarUrl || DEFAULT_AVATAR}
+                            src={resolveMediaUrl(th.otherUser.avatarUrl) || DEFAULT_AVATAR}
                             alt={th.otherUser.username}
                             referrerPolicy="no-referrer"
                             className="w-9 h-9 rounded-xl object-cover border border-white/10"
@@ -577,7 +578,7 @@ export function SocialView() {
                   </button>
                   <div className="relative shrink-0">
                     <img
-                      src={activeThread.otherUser.avatarUrl || DEFAULT_AVATAR}
+                      src={resolveMediaUrl(activeThread.otherUser.avatarUrl) || DEFAULT_AVATAR}
                       alt={activeThread.otherUser.username}
                       referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-xl object-cover border border-white/10"
@@ -850,7 +851,7 @@ export function SocialView() {
                     return (
                       <div key={m.id} className="flex items-start gap-2.5">
                         <img
-                          src={m.senderAvatar || DEFAULT_AVATAR}
+                          src={resolveMediaUrl(m.senderAvatar) || DEFAULT_AVATAR}
                           alt={m.senderName}
                           referrerPolicy="no-referrer"
                           className="w-7 h-7 rounded-lg object-cover shrink-0 mt-0.5"

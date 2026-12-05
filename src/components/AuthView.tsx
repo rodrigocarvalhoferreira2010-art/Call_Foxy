@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { ArrowRight, Globe, KeyRound, Mail, UserCheck } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
 import { useLanguage } from '../hooks/useLanguage';
+import { isNativeCapacitor } from '../config/api';
 import { isStandaloneOrMobileWebView } from '../firebase';
+import { resolveAuthErrorTranslationKey } from '../utils/authErrors';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { LanguageCode } from '../utils/validation';
 
@@ -41,19 +43,11 @@ export function AuthView() {
     try {
       await loginWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      if (msg.includes('popup-closed-by-user')) {
-        setError(t('auth.googlePopupClosed'));
-      } else if (msg === 'GOOGLE_POPUP_BLOCKED' || msg.includes('popup-blocked')) {
-        setError(t('auth.googlePopupBlocked'));
-      } else if (
-        msg === 'GOOGLE_REDIRECT_FAILED' ||
-        msg.includes('operation-not-supported') ||
-        msg.includes('unauthorized-domain')
-      ) {
-        setError(t('auth.googleRedirectFailed'));
+      const key = resolveAuthErrorTranslationKey(err);
+      if (key) {
+        setError(t(key));
       } else {
-        setError(msg);
+        setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
       }
     } finally {
       setSubmitting(false);
@@ -68,19 +62,20 @@ export function AuthView() {
       if (emailAction === 'signin') {
         await loginWithEmail(email.trim(), password);
       } else {
-        if (regUsername.trim().length < 2) {
+        const trimmedName = regUsername.trim();
+        if (trimmedName.length === 1) {
           setError(t('auth.guestMinLen'));
           setSubmitting(false);
           return;
         }
-        await registerWithEmail(email.trim(), password, regUsername.trim());
+        await registerWithEmail(email.trim(), password, trimmedName || undefined);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Authentication failed.';
-      if (msg.includes('operation-not-allowed')) {
-        setError(t('auth.emailDisabled'));
+      const key = resolveAuthErrorTranslationKey(err);
+      if (key) {
+        setError(t(key));
       } else {
-        setError(msg);
+        setError(err instanceof Error ? err.message : 'Authentication failed.');
       }
     } finally {
       setSubmitting(false);
@@ -234,11 +229,15 @@ export function AuthView() {
             {mode === 'google' && (
               <div className="space-y-4">
                 <p className="text-sm text-zinc-400 leading-relaxed">{t('auth.googleDesc')}</p>
-                {isStandaloneOrMobileWebView() && (
+                {isNativeCapacitor() ? (
+                  <p className="text-xs text-orange-200/90 bg-orange-500/10 border border-orange-500/25 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                    {t('auth.googleNativeNotice')}
+                  </p>
+                ) : isStandaloneOrMobileWebView() ? (
                   <p className="text-xs text-orange-200/90 bg-orange-500/10 border border-orange-500/25 rounded-xl px-3.5 py-2.5 leading-relaxed">
                     {t('auth.googleRedirectNotice')}
                   </p>
-                )}
+                ) : null}
                 <button
                   type="button"
                   onClick={handleGoogleSignIn}
@@ -279,9 +278,8 @@ export function AuthView() {
                       type="text"
                       value={regUsername}
                       onChange={(e) => setRegUsername(e.target.value)}
-                      placeholder={t('auth.usernamePlaceholder')}
+                      placeholder={t('auth.usernameOptionalPlaceholder')}
                       maxLength={32}
-                      required
                       className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
                     />
                   </div>

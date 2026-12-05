@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { ArrowRight, KeyRound, Lock, Plus, Users, Wifi, WifiOff } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
 import { useLanguage } from '../hooks/useLanguage';
+import { resolveMediaUrl } from '../config/api';
+import { resolveAuthErrorTranslationKey } from '../utils/authErrors';
 
 export function HomeView() {
   const { user, rooms, wsStatus, setActiveSection, joinRoom, loginWithGoogle, pushToast } = useCallFoxy();
@@ -32,7 +34,7 @@ export function HomeView() {
       <section className="bg-[#13151C] border border-white/8 rounded-2xl p-5 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="flex items-start sm:items-center gap-4 min-w-0">
           <img
-            src={user.avatarUrl || '/src/assets/images/avatar_fox_orange_1796410113166.jpg'}
+            src={resolveMediaUrl(user.avatarUrl) || '/src/assets/images/avatar_fox_orange_1796410113166.jpg'}
             alt={`${user.username} avatar`}
             referrerPolicy="no-referrer"
             className="w-14 h-14 rounded-2xl object-cover border border-white/10 shrink-0"
@@ -69,13 +71,11 @@ export function HomeView() {
               type="button"
               onClick={() =>
                 loginWithGoogle().catch((e) => {
-                  const msg = e instanceof Error ? e.message : '';
-                  if (msg === 'GOOGLE_POPUP_BLOCKED' || msg.includes('popup-blocked')) {
-                    pushToast('warning', t('auth.googlePopupBlocked'));
-                  } else if (msg === 'GOOGLE_REDIRECT_FAILED') {
-                    pushToast('warning', t('auth.googleRedirectFailed'));
+                  const key = resolveAuthErrorTranslationKey(e);
+                  if (key) {
+                    pushToast('warning', t(key));
                   } else {
-                    pushToast('error', msg || 'Upgrade failed');
+                    pushToast('error', (e instanceof Error ? e.message : '') || 'Upgrade failed');
                   }
                 })
               }

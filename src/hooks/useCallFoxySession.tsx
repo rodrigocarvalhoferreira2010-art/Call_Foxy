@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  clearPendingRegistrationUsername,
   consumeGoogleRedirectResult,
   signInWithGoogleAccount,
   signInWithEmailAccount,
@@ -13,9 +14,13 @@ import {
   syncDmMessageToFirestore,
   syncGroupToFirestore,
   syncGroupMessageToFirestore,
+  waitForPendingRegistration,
 } from '../firebase';
 import { useLanguage } from './useLanguage';
+import { API_BASE_URL, buildApiUrl, buildWsUrl, resolveMediaUrl } from '../config/api';
 import type { LanguageCode } from '../utils/validation';
+
+export { API_BASE_URL };
 import type {
   ChatMessage,
   DirectMessageRecord,
@@ -70,7 +75,7 @@ interface CallFoxyContextValue {
   enterAsGuest: (username: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (email: string, password: string, username: string) => Promise<void>;
+  registerWithEmail: (email: string, password: string, username?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshRooms: () => Promise<void>;
   createRoom: (payload: Record<string, unknown>) => Promise<RoomSummary | null>;
@@ -250,6 +255,8 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
+  const guestTokenRef = useRef<string | null>(guestToken);
+  guestTokenRef.current = guestToken;
   const userRef = useRef<UserIdentity | null>(null);
   userRef.current = user;
   const activeRoomRef = useRef<RoomSummary | null>(null);
@@ -298,7 +305,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (init.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    return fetch(path, { ...init, headers });
+    return fetch(buildApiUrl(path), { ...init, headers });
   }, []);
 
   const changeLanguage = useCallback(
@@ -332,7 +339,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
     }
-    const audio = new Audio(sound.fileUrl);
+    const audio = new Audio(resolveMediaUrl(sound.fileUrl));
     audio.volume = curUser?.soundboardVolume ?? 0.8;
     audioPlayerRef.current = audio;
     playingInfoRef.current = { soundId: sound.id, fromRoom };
@@ -413,7 +420,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     const stored = readStoredGuestToken();
     if (!stored) return;
     let cancelled = false;
-    fetch('/api/profiles/me', { headers: { Authorization: `Bearer ${stored}` } })
+    fetch(buildApiUrl('/api/profiles/me'), { headers: { Authorization: `Bearer ${stored}` } })
       .then(async (res) => {
         if (cancelled) return;
         if (res.ok) {
@@ -455,15 +462,19 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       setFirebaseUser(fbUser);
       if (fbUser) {
         try {
-          const idToken = await fbUser.getIdToken();
-          if (guestToken) {
-            const upgradeRes = await fetch('/api/auth/upgrade', {
+          const pendingUsername = await waitForPendingRegistration();
+          clearPendingRegistrationUsername();
+
+          const idToken = await fbUser.getIdToken(Boolean(pendingUsername));
+          const currentGuestToken = guestTokenRef.current;
+          if (currentGuestToken) {
+            const upgradeRes = await fetch(buildApiUrl('/api/auth/upgrade'), {
               method: 'POST',
               headers: {
                 Authorization: `Bearer ${idToken}`,
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify({ guestToken }),
+              body: JSON.stringify({ guestToken: currentGuestToken }),
             });
             setGuestToken(null);
             storeGuestToken(null);
@@ -480,26 +491,43 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           }
 
           setToken(idToken);
-          const profileRes = await fetch('/api/profiles/me', {
+          const profileRes = await fetch(buildApiUrl('/api/profiles/me'), {
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (profileRes.ok) {
             const data = await readJson(profileRes);
-            setUser(data.profile);
-            syncLanguageFromProfile(data.profile?.preferredLanguage);
-            await syncFirebaseUserProfile(data.profile).catch(() => undefined);
+            let finalProfile = data.profile;
+            if (pendingUsername && finalProfile && finalProfile.username !== pendingUsername) {
+              const patchRes = await fetch(buildApiUrl('/api/profiles/me'), {
+                method: 'PUT',
+                headers: {
+                  Authorization: `Bearer ${idToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ username: pendingUsername }),
+              });
+              if (patchRes.ok) {
+                const patched = await readJson(patchRes);
+                if (patched.profile) finalProfile = patched.profile;
+              }
+            }
+            setUser(finalProfile);
+            syncLanguageFromProfile(finalProfile?.preferredLanguage);
+            if (finalProfile) {
+              await syncFirebaseUserProfile(finalProfile).catch(() => undefined);
+            }
           }
         } catch (err) {
           console.error('Auth initialization error:', err);
         }
-      } else if (!guestToken) {
+      } else if (!guestTokenRef.current) {
         setToken(null);
         setUser(null);
       }
       setAuthReady(true);
     });
     return () => unsub();
-  }, [guestToken, pushToast, syncLanguageFromProfile]);
+  }, [pushToast, syncLanguageFromProfile]);
 
   // Periodically refresh Firebase ID token
   useEffect(() => {
@@ -533,8 +561,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     const connect = () => {
       if (cancelled) return;
       setWsStatus('connecting');
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const ws = new WebSocket(buildWsUrl('/ws'));
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -865,7 +892,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
 
   const enterAsGuest = useCallback(
     async (username: string) => {
-      const res = await fetch('/api/auth/guest', {
+      const res = await fetch(buildApiUrl('/api/auth/guest'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username }),
@@ -892,7 +919,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     await signInWithEmailAccount(email, password);
   }, []);
 
-  const registerWithEmail = useCallback(async (email: string, password: string, username: string) => {
+  const registerWithEmail = useCallback(async (email: string, password: string, username?: string) => {
     await registerWithEmailAccount(email, password, username);
   }, []);
 

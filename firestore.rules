@@ -77,10 +77,11 @@ service cloud.firestore {
     // --- Validation Blueprints (Synchronized with firebase-blueprint.json) ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'username', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'username', 'usernameLower', 'avatarUrl', 'bio', 'status', 'soundboardMuted', 'soundboardVolume', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'username', 'usernameLower', 'avatarUrl', 'bio', 'status', 'soundboardMuted', 'soundboardVolume', 'preferredLanguage', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.email is string && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64))
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
         && (!('usernameLower' in data) || (data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 32))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
@@ -325,17 +326,17 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+      allow create: if isValidId(userId) && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+      allow update: if isValidId(userId) && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'avatarUrl', 'bio', 'status', 'soundboardMuted', 'soundboardVolume', 'preferredLanguage', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'usernameLower', 'avatarUrl', 'bio', 'status', 'soundboardMuted', 'soundboardVolume', 'preferredLanguage', 'updatedAt']);
       allow delete: if isValidId(userId) && isOwner(userId);
 
       // Owner-isolated Friends Subcollection
@@ -357,11 +358,11 @@ service cloud.firestore {
     match /publicProfiles/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
-      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+      allow create: if isValidId(userId) && isOwner(userId)
         && isValidPublicProfile(incoming())
         && incoming().isGuest == false
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+      allow update: if isValidId(userId) && isOwner(userId)
         && isValidPublicProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().isGuest == existing().isGuest
@@ -374,28 +375,28 @@ service cloud.firestore {
     match /usernames/{usernameKey} {
       allow get: if isValidId(usernameKey) && isSignedIn();
       allow list: if false;
-      allow create: if isValidId(usernameKey) && isVerifiedUser()
+      allow create: if isValidId(usernameKey) && isSignedIn()
         && isValidUsernameClaim(incoming(), usernameKey)
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(usernameKey) && isVerifiedUser()
+      allow update: if isValidId(usernameKey) && isSignedIn()
         && existing().uid == request.auth.uid
         && isValidUsernameClaim(incoming(), usernameKey)
         && incoming().updatedAt == request.time;
-      allow delete: if isValidId(usernameKey) && isVerifiedUser() && existing().uid == request.auth.uid;
+      allow delete: if isValidId(usernameKey) && isSignedIn() && existing().uid == request.auth.uid;
     }
 
     // Hashed Email Lookup (List disabled to protect PII)
     match /emailLookup/{emailHash} {
       allow get: if isValidId(emailHash) && isSignedIn();
       allow list: if false;
-      allow create: if isValidId(emailHash) && isVerifiedUser()
+      allow create: if isValidId(emailHash) && isSignedIn()
         && isValidEmailLookup(incoming(), emailHash)
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(emailHash) && isVerifiedUser()
+      allow update: if isValidId(emailHash) && isSignedIn()
         && existing().uid == request.auth.uid
         && isValidEmailLookup(incoming(), emailHash)
         && incoming().updatedAt == request.time;
-      allow delete: if isValidId(emailHash) && isVerifiedUser() && existing().uid == request.auth.uid;
+      allow delete: if isValidId(emailHash) && isSignedIn() && existing().uid == request.auth.uid;
     }
 
     // Friend Requests

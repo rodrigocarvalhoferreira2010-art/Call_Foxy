@@ -9,6 +9,10 @@ import type {
 } from '../types/callfoxy';
 import { VoiceEffectsProcessor } from '../utils/audioProcessor';
 import { VideoEffectsProcessor } from '../utils/videoProcessor';
+import { API_BASE_URL, buildApiUrl, isNativeCapacitor } from '../config/api';
+import { startNativeScreenShareStream, stopNativeScreenShare } from '../native/screenShare';
+
+export const ICE_SERVERS_ENDPOINT = buildApiUrl('/api/ice-servers', API_BASE_URL);
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -16,6 +20,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 function isMobileDevice(): boolean {
+  if (isNativeCapacitor()) return true;
   if (typeof navigator === 'undefined') return false;
   return (
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
@@ -71,6 +76,10 @@ interface UseWebRTCParams {
   iceServers?: RTCIceServer[];
   /** Muda sempre que o servidor confirma a (re)entrada na sala */
   sessionEpoch?: number;
+  messages?: {
+    shareUnsupported?: string;
+    sharePermissionDenied?: string;
+  };
 }
 
 export function useWebRTC({
@@ -84,9 +93,12 @@ export function useWebRTC({
   onError,
   iceServers,
   sessionEpoch = 0,
+  messages,
 }: UseWebRTCParams) {
   const iceServersRef = useRef<RTCIceServer[]>(ICE_SERVERS);
   if (iceServers && iceServers.length > 0) iceServersRef.current = iceServers;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const [micEnabled, setMicEnabled] = useState(false);
   const [camEnabled, setCamEnabled] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -835,6 +847,9 @@ export function useWebRTC({
     setLocalScreenStream(null);
     setScreenSharing(false);
     setScreenHasAudio(false);
+    if (isNativeCapacitor()) {
+      await stopNativeScreenShare().catch(() => undefined);
+    }
     syncLocalMediaState({ screenSharing: false, screenHasAudio: false, screenStreamId: '' });
   }, [syncLocalMediaState]);
 
@@ -847,15 +862,39 @@ export function useWebRTC({
       onError('Screen sharing is currently disabled by the room host.');
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      onError('Screen sharing is not supported in this browser.');
+
+    const nativeApp = isNativeCapacitor();
+    if (!nativeApp && !navigator.mediaDevices?.getDisplayMedia) {
+      onError(
+        messagesRef.current?.shareUnsupported ||
+          'Screen sharing is not supported in this browser.'
+      );
       return;
     }
+
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: true,
-      });
+      let displayStream: MediaStream;
+      if (nativeApp) {
+        displayStream = await startNativeScreenShareStream(() => {
+          void stopScreenShare();
+        });
+      } else {
+        try {
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: true,
+          });
+        } catch (firstErr) {
+          const firstName = firstErr instanceof DOMException ? firstErr.name : '';
+          if (firstName === 'AbortError' || firstName === 'NotAllowedError') {
+            throw firstErr;
+          }
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+          });
+        }
+      }
+
       const hasAudio = displayStream.getAudioTracks().length > 0;
       activeScreenStreamRef.current = displayStream;
       setLocalScreenStream(displayStream);
@@ -865,7 +904,7 @@ export function useWebRTC({
       const videoTrack = displayStream.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.onended = () => {
-          stopScreenShare();
+          void stopScreenShare();
         };
       }
 
@@ -892,7 +931,22 @@ export function useWebRTC({
       });
     } catch (err) {
       const name = err instanceof DOMException ? err.name : '';
-      if (name !== 'AbortError' && name !== 'NotAllowedError') {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (
+        name === 'NotAllowedError' ||
+        code === 'PERMISSION_DENIED' ||
+        msg.includes('denied') ||
+        msg.includes('cancelled')
+      ) {
+        onError(
+          messagesRef.current?.sharePermissionDenied ||
+            'Screen sharing permission was cancelled or denied.'
+        );
+      } else if (name !== 'AbortError') {
         onError('Could not start screen sharing.');
       }
     }
@@ -1016,6 +1070,9 @@ export function useWebRTC({
 
     activeScreenStreamRef.current?.getTracks().forEach((t) => t.stop());
     activeScreenStreamRef.current = null;
+    if (isNativeCapacitor()) {
+      void stopNativeScreenShare().catch(() => undefined);
+    }
 
     for (const peerId of Array.from(pcsRef.current.keys())) {
       closePeer(peerId);

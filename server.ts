@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { createServer as createViteServer } from 'vite';
+import { isAllowedCorsOrigin, parseAllowedOriginsEnv } from './server/cors.ts';
 import {
   createInitialStoreState,
   listVisibleRooms,
@@ -450,6 +451,24 @@ function removeClientFromRoom(client: ClientSocket, reason?: string): void {
 
 async function startServer() {
   const app = express();
+  const extraCorsOrigins = parseAllowedOriginsEnv(process.env.ALLOWED_ORIGINS);
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && isAllowedCorsOrigin(origin, extraCorsOrigins)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   // 10 MB de áudio em base64 ≈ 13,4 MB de texto
   app.use(express.json({ limit: '15mb' }));
 
@@ -735,6 +754,7 @@ async function startServer() {
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.sendFile(resolved);
   });

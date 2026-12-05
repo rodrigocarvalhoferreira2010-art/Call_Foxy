@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Camera, Check, ShieldAlert, UserCheck } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
 import { useLanguage } from '../hooks/useLanguage';
+import { resolveMediaUrl } from '../config/api';
+import { resolveAuthErrorTranslationKey } from '../utils/authErrors';
 import type { UserStatus } from '../utils/validation';
 
 const PRESET_AVATARS = [
@@ -73,7 +75,12 @@ export function ProfileView() {
           </div>
           <button
             type="button"
-            onClick={() => loginWithGoogle().catch((err) => pushToast('error', err.message || 'Upgrade failed'))}
+            onClick={() =>
+              loginWithGoogle().catch((err) => {
+                const key = resolveAuthErrorTranslationKey(err);
+                pushToast(key ? 'warning' : 'error', key ? t(key) : err?.message || 'Upgrade failed');
+              })
+            }
             className="min-h-10 px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
             {t('profile.upgradeGoogle')}
@@ -86,7 +93,7 @@ export function ProfileView() {
           <div className="flex items-center gap-4 min-w-0">
             <div className="relative shrink-0">
               <img
-                src={user.avatarUrl || PRESET_AVATARS[0].url}
+                src={resolveMediaUrl(user.avatarUrl) || PRESET_AVATARS[0].url}
                 alt={`${user.username} avatar`}
                 referrerPolicy="no-referrer"
                 className="w-20 h-20 rounded-2xl object-cover border border-white/15"
