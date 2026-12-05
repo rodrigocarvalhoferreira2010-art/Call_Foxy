@@ -1,15 +1,29 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  consumeGoogleRedirectResult,
   signInWithGoogleAccount,
   signInWithEmailAccount,
   registerWithEmailAccount,
   signOutFirebase,
   syncFirebaseUserProfile,
+  syncFriendRequestToFirestore,
+  syncFriendLinkToFirestore,
+  syncDmMessageToFirestore,
+  syncGroupToFirestore,
+  syncGroupMessageToFirestore,
 } from '../firebase';
+import { useLanguage } from './useLanguage';
+import type { LanguageCode } from '../utils/validation';
 import type {
   ChatMessage,
+  DirectMessageRecord,
+  DirectThreadSummary,
+  FriendRequestRecord,
+  GroupChatSummary,
+  GroupMessageRecord,
+  PublicUserSummary,
   RoomBanRecord,
   RoomInvitationRecord,
   RoomParticipantState,
@@ -24,7 +38,8 @@ export interface ToastItem {
   message: string;
 }
 
-export type ActiveNavSection = 'home' | 'browse' | 'create' | 'profile' | 'settings' | 'room';
+export type ActiveNavSection = 'home' | 'browse' | 'create' | 'social' | 'profile' | 'settings' | 'room';
+export type SocialTab = 'friends' | 'dms' | 'groups';
 
 interface CallFoxyContextValue {
   authReady: boolean;
@@ -34,6 +49,8 @@ interface CallFoxyContextValue {
   wsStatus: 'disconnected' | 'connecting' | 'connected';
   activeSection: ActiveNavSection;
   setActiveSection: (section: ActiveNavSection) => void;
+  socialTab: SocialTab;
+  setSocialTab: (tab: SocialTab) => void;
   rooms: RoomSummary[];
   loadingRooms: boolean;
   activeRoom: RoomSummary | null;
@@ -44,9 +61,12 @@ interface CallFoxyContextValue {
   invitations: RoomInvitationRecord[];
   sounds: SoundboardClip[];
   playingSoundId: string | null;
+  mutedSoundboardUids: Record<string, boolean>;
+  toggleMuteUserSoundboard: (targetUid: string, username?: string) => void;
   toasts: ToastItem[];
   pushToast: (tone: ToastItem['tone'], message: string) => void;
   dismissToast: (id: string) => void;
+  changeLanguage: (lang: LanguageCode) => void;
   enterAsGuest: (username: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
@@ -58,7 +78,6 @@ interface CallFoxyContextValue {
   leaveRoom: () => void;
   sendChatMessage: (content: string) => void;
   updateProfile: (patch: Partial<UserIdentity>, options?: { silent?: boolean }) => Promise<UserIdentity | null>;
-  /** Volume / silenciar efeitos: muda já no ecrã e grava no servidor sem notificações */
   setSoundboardPrefs: (patch: { soundboardVolume?: number; soundboardMuted?: boolean }) => void;
   uploadAvatar: (file: File) => Promise<string | null>;
   refreshSounds: () => Promise<void>;
@@ -72,15 +91,38 @@ interface CallFoxyContextValue {
   registerModForceListener: (fn: (event: { action: 'mute' | 'disable-cam'; by: string }) => void) => () => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
   refreshActiveRoomDetails: () => Promise<void>;
-  /** Aumenta sempre que o servidor confirma (re)entrada na sala; o WebRTC recria as ligações. */
   roomEpoch: number;
   iceServers: RTCIceServer[] | undefined;
+  // Social (Friends, DMs, Private Groups)
+  friends: PublicUserSummary[];
+  incomingRequests: FriendRequestRecord[];
+  outgoingRequests: FriendRequestRecord[];
+  dmThreads: DirectThreadSummary[];
+  groups: GroupChatSummary[];
+  activeDmThreadId: string | null;
+  dmMessagesByThread: Record<string, DirectMessageRecord[]>;
+  activeGroupId: string | null;
+  groupMessagesByGroup: Record<string, GroupMessageRecord[]>;
+  socialUnreadCount: number;
+  refreshSocialOverview: () => Promise<void>;
+  searchSocialUsers: (query: string) => Promise<PublicUserSummary[]>;
+  sendFriendRequest: (targetUid: string, targetName?: string) => Promise<boolean>;
+  respondFriendRequest: (requestId: string, action: 'accept' | 'decline') => Promise<boolean>;
+  removeFriend: (friendUid: string, friendName?: string) => Promise<void>;
+  openDmWithUser: (targetUid: string, options?: { navigate?: boolean }) => Promise<DirectThreadSummary | null>;
+  selectDmThread: (threadId: string | null) => Promise<void>;
+  sendDmMessage: (threadId: string, content: string) => Promise<boolean>;
+  createPrivateGroup: (name: string, memberIds: string[]) => Promise<GroupChatSummary | null>;
+  inviteUserToGroup: (groupId: string, targetUid: string, targetName?: string) => Promise<boolean>;
+  leavePrivateGroup: (groupId: string) => Promise<void>;
+  selectGroup: (groupId: string | null) => Promise<void>;
+  sendGroupMessage: (groupId: string, content: string) => Promise<boolean>;
+  startGroupCall: (groupId: string) => Promise<boolean>;
+  joinGroupCall: (group: GroupChatSummary) => Promise<boolean>;
 }
 
 const CallFoxyContext = createContext<CallFoxyContextValue | null>(null);
 
-// Ler JSON sem rebentar: quando o Render está a "acordar" ou dá erro 502 devolve HTML,
-// e o res.json() lançava uma exceção que deixava botões presos e ecrãs a meio.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function readJson(res: Response): Promise<any> {
   try {
@@ -90,7 +132,6 @@ async function readJson(res: Response): Promise<any> {
   }
 }
 
-// Reduz fotos para 512px em JPEG antes de enviar (fotos do telemóvel passam facilmente de 1,5 MB)
 async function compressAvatarImage(file: File): Promise<string> {
   const readAsDataUrl = (blob: Blob) =>
     new Promise<string>((resolve, reject) => {
@@ -123,15 +164,15 @@ async function compressAvatarImage(file: File): Promise<string> {
       URL.revokeObjectURL(bitmapUrl);
     }
   } catch {
-    // O navegador não conseguiu abrir a imagem (ex.: HEIC no Chrome): enviar o original
     return readAsDataUrl(file);
   }
 }
 
 export const MAX_SOUND_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
-// Guardar a sessão de convidado para não a perder ao atualizar a página
 const GUEST_TOKEN_KEY = 'callfoxy_guest_token';
+const MUTED_SB_STORAGE_KEY = 'callfoxy_muted_sb_uids';
+
 function readStoredGuestToken(): string | null {
   try {
     return window.localStorage.getItem(GUEST_TOKEN_KEY);
@@ -139,12 +180,24 @@ function readStoredGuestToken(): string | null {
     return null;
   }
 }
+
 function storeGuestToken(value: string | null): void {
   try {
     if (value) window.localStorage.setItem(GUEST_TOKEN_KEY, value);
     else window.localStorage.removeItem(GUEST_TOKEN_KEY);
   } catch {
-    // localStorage indisponível (modo privado, etc.)
+    // ignore
+  }
+}
+
+function readMutedSbUids(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(MUTED_SB_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
   }
 }
 
@@ -155,17 +208,19 @@ export function useCallFoxy() {
 }
 
 export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
+  const { setLanguage: setUiLanguage, syncLanguageFromProfile, t } = useLanguage();
+
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [guestToken, setGuestToken] = useState<string | null>(() => readStoredGuestToken());
   const [token, setToken] = useState<string | null>(() => readStoredGuestToken());
-  // Enquanto validamos a sessão de convidado guardada, não mostrar o ecrã de login
   const [guestRestoring, setGuestRestoring] = useState<boolean>(() => Boolean(readStoredGuestToken()));
   const [roomEpoch, setRoomEpoch] = useState(0);
   const [iceServers, setIceServers] = useState<RTCIceServer[] | undefined>(undefined);
   const [user, setUser] = useState<UserIdentity | null>(null);
 
   const [activeSection, setActiveSection] = useState<ActiveNavSection>('home');
+  const [socialTab, setSocialTab] = useState<SocialTab>('friends');
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
 
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
@@ -179,7 +234,19 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   const [invitations, setInvitations] = useState<RoomInvitationRecord[]>([]);
   const [sounds, setSounds] = useState<SoundboardClip[]>([]);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+  const [mutedSoundboardUids, setMutedSoundboardUids] = useState<Record<string, boolean>>(() => readMutedSbUids());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Social state
+  const [friends, setFriends] = useState<PublicUserSummary[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestRecord[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestRecord[]>([]);
+  const [dmThreads, setDmThreads] = useState<DirectThreadSummary[]>([]);
+  const [groups, setGroups] = useState<GroupChatSummary[]>([]);
+  const [activeDmThreadId, setActiveDmThreadId] = useState<string | null>(null);
+  const [dmMessagesByThread, setDmMessagesByThread] = useState<Record<string, DirectMessageRecord[]>>({});
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [groupMessagesByGroup, setGroupMessagesByGroup] = useState<Record<string, GroupMessageRecord[]>>({});
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
@@ -187,28 +254,40 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   userRef.current = user;
   const activeRoomRef = useRef<RoomSummary | null>(null);
   activeRoomRef.current = activeRoom;
+  const activeSectionRef = useRef<ActiveNavSection>(activeSection);
+  activeSectionRef.current = activeSection;
+  const socialTabRef = useRef<SocialTab>(socialTab);
+  socialTabRef.current = socialTab;
+  const activeDmThreadIdRef = useRef<string | null>(activeDmThreadId);
+  activeDmThreadIdRef.current = activeDmThreadId;
+  const activeGroupIdRef = useRef<string | null>(activeGroupId);
+  activeGroupIdRef.current = activeGroupId;
+  const mutedSoundboardUidsRef = useRef<Record<string, boolean>>(mutedSoundboardUids);
+  mutedSoundboardUidsRef.current = mutedSoundboardUids;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const wsRef = useRef<WebSocket | null>(null);
   const signalListenersRef = useRef<Set<(event: { type: string; fromUid?: string; payload?: unknown }) => void>>(new Set());
   const modListenersRef = useRef<Set<(event: { action: 'mute' | 'disable-cam'; by: string }) => void>>(new Set());
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
-  // Som a tocar agora e se veio da sala (para o "parar" chegar a toda a gente)
   const playingInfoRef = useRef<{ soundId: string; fromRoom: boolean } | null>(null);
   const prefsSaveTimerRef = useRef<number | null>(null);
 
   const pushToast = useCallback((tone: ToastItem['tone'], message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    // Não repetir a mesma notificação enquanto ainda está no ecrã
     setToasts((prev) =>
-      prev.some((t) => t.message === message && t.tone === tone) ? prev : [...prev.slice(-3), { id, tone, message }]
+      prev.some((item) => item.message === message && item.tone === tone)
+        ? prev
+        : [...prev.slice(-3), { id, tone, message }]
     );
     window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
+      setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 4500);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   const apiFetch = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -222,7 +301,29 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     return fetch(path, { ...init, headers });
   }, []);
 
-  // Soundboard audio playback helper
+  const changeLanguage = useCallback(
+    (lang: LanguageCode) => {
+      setUiLanguage(lang);
+      if (!tokenRef.current || !userRef.current) return;
+      setUser((prev) => (prev ? { ...prev, preferredLanguage: lang } : prev));
+      apiFetch('/api/profiles/me', {
+        method: 'PUT',
+        body: JSON.stringify({ preferredLanguage: lang }),
+      })
+        .then(async (res) => {
+          if (res.ok) {
+            const data = await readJson(res);
+            if (data.profile) {
+              setUser(data.profile);
+              syncFirebaseUserProfile(data.profile).catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => undefined);
+    },
+    [apiFetch, setUiLanguage]
+  );
+
   const playLocalAudioUrl = useCallback((sound: SoundboardClip, fromRoom = false) => {
     const curUser = userRef.current;
     if (curUser?.soundboardMuted) return;
@@ -248,7 +349,6 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     audio.play().catch(clear);
   }, []);
 
-  // Pára só aqui (usado quando outra pessoa pára o som ou quando silencias)
   const stopLocalAudio = useCallback(() => {
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
@@ -259,8 +359,6 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     setPlayingSoundId(null);
   }, []);
 
-  // Botão "parar": se o som foi tocado na sala, pede ao servidor para o parar para todos.
-  // (Antes só parava para quem carregava; os outros continuavam a ouvir.)
   const stopSoundClip = useCallback(() => {
     const info = playingInfoRef.current;
     if (info?.fromRoom && activeRoomRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -269,8 +367,48 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     stopLocalAudio();
   }, [stopLocalAudio]);
 
-  // Restaurar a sessão de convidado guardada (antes, atualizar a página fazia logout
-  // e criava um convidado novo, perdendo as salas e os sons desse utilizador)
+  const toggleMuteUserSoundboard = useCallback(
+    (targetUid: string, username?: string) => {
+      setMutedSoundboardUids((prev) => {
+        const nextMuted = !prev[targetUid];
+        const next = { ...prev };
+        if (nextMuted) next[targetUid] = true;
+        else delete next[targetUid];
+        try {
+          window.localStorage.setItem(MUTED_SB_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        const displayName = username || targetUid;
+        pushToast(
+          'info',
+          nextMuted
+            ? tRef.current('toast.soundMutedForUser', { name: displayName })
+            : tRef.current('toast.soundUnmutedForUser', { name: displayName })
+        );
+        return next;
+      });
+    },
+    [pushToast]
+  );
+
+  const refreshSocialOverview = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const res = await apiFetch('/api/social/overview');
+      if (!res.ok) return;
+      const data = await readJson(res);
+      setFriends(Array.isArray(data.friends) ? data.friends : []);
+      setIncomingRequests(Array.isArray(data.incomingRequests) ? data.incomingRequests : []);
+      setOutgoingRequests(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []);
+      setDmThreads(Array.isArray(data.dmThreads) ? data.dmThreads : []);
+      setGroups(Array.isArray(data.groups) ? data.groups : []);
+    } catch {
+      // ignore transient offline errors
+    }
+  }, [apiFetch]);
+
+  // Restore saved guest session
   useEffect(() => {
     const stored = readStoredGuestToken();
     if (!stored) return;
@@ -281,9 +419,10 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         if (res.ok) {
           const data = await readJson(res);
           setUser((prev) => prev ?? data.profile);
+          if (data.profile?.preferredLanguage) {
+            syncLanguageFromProfile(data.profile.preferredLanguage);
+          }
         } else if (res.status === 401 || res.status === 403) {
-          // Token expirado ou o servidor mudou o SESSION_SECRET.
-          // (Não limpar noutros erros, ex.: 502 enquanto o Render está a arrancar.)
           storeGuestToken(null);
           setGuestToken(null);
           setToken((prev) => (prev === stored ? null : prev));
@@ -296,7 +435,19 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [syncLanguageFromProfile]);
+
+  // Consume pending Google redirect result (standalone / Android WebView)
+  useEffect(() => {
+    consumeGoogleRedirectResult().then(({ error }) => {
+      if (!error) return;
+      if (error.includes('operation-not-supported') || error.includes('unauthorized-domain')) {
+        pushToast('error', tRef.current('auth.googleRedirectFailed'));
+      } else if (!error.includes('popup-closed-by-user')) {
+        pushToast('error', error);
+      }
+    });
+  }, [pushToast]);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -305,7 +456,6 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       if (fbUser) {
         try {
           const idToken = await fbUser.getIdToken();
-          // If upgrading from active guest session, migrate guest data first
           if (guestToken) {
             const upgradeRes = await fetch('/api/auth/upgrade', {
               method: 'POST',
@@ -321,6 +471,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
               const data = await readJson(upgradeRes);
               setToken(idToken);
               setUser(data.profile);
+              syncLanguageFromProfile(data.profile?.preferredLanguage);
               await syncFirebaseUserProfile(data.profile).catch(() => undefined);
               pushToast('success', 'Guest profile upgraded to your permanent CallFoxy account.');
               setAuthReady(true);
@@ -335,6 +486,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           if (profileRes.ok) {
             const data = await readJson(profileRes);
             setUser(data.profile);
+            syncLanguageFromProfile(data.profile?.preferredLanguage);
             await syncFirebaseUserProfile(data.profile).catch(() => undefined);
           }
         } catch (err) {
@@ -347,9 +499,9 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       setAuthReady(true);
     });
     return () => unsub();
-  }, [guestToken, pushToast]);
+  }, [guestToken, pushToast, syncLanguageFromProfile]);
 
-  // Periodically refresh Firebase ID token before 1h expiry
+  // Periodically refresh Firebase ID token
   useEffect(() => {
     if (!firebaseUser) return;
     const id = window.setInterval(async () => {
@@ -364,8 +516,6 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser]);
 
   // Persistent WebSocket Connection
-  // Só depende de "há sessão ou não". Antes dependia do próprio token, por isso a renovação
-  // do token do Firebase (de 45 em 45 min) fechava o socket e tirava toda a gente da chamada.
   const hasToken = Boolean(token);
   useEffect(() => {
     if (!hasToken) {
@@ -399,90 +549,222 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const t = msg.type as string;
-        if (t === 'auth:refreshed') {
-          // Token renovado no mesmo socket; nada a fazer
-        } else if (t === 'auth:ok') {
+        const evtType = msg.type as string;
+        if (evtType === 'auth:refreshed') {
+          // Token refreshed on existing socket
+        } else if (evtType === 'auth:ok') {
           setWsStatus('connected');
+          refreshSocialOverview();
           if (activeRoomRef.current) {
             ws.send(JSON.stringify({ type: 'room:join', roomId: activeRoomRef.current.id }));
           }
-        } else if (t === 'room:joined') {
-          // O servidor (re)colocou-nos na sala: os outros fecharam as ligações antigas connosco,
-          // por isso o WebRTC tem de as recriar (ver roomEpoch em useWebRTC)
+        } else if (evtType === 'room:joined') {
           setRoomEpoch((e) => e + 1);
           if (msg.room) setActiveRoom(msg.room as RoomSummary);
           if (Array.isArray(msg.participants)) setParticipants(msg.participants as RoomParticipantState[]);
           if (Array.isArray(msg.messages)) setMessages(msg.messages as ChatMessage[]);
-        } else if (t === 'room:participant-joined') {
+        } else if (evtType === 'room:participant-joined') {
           const p = msg.participant as RoomParticipantState;
           if (p) {
-            setParticipants((prev) => {
-              const filtered = prev.filter((x) => x.uid !== p.uid);
-              return [...filtered, p];
-            });
+            setParticipants((prev) => [...prev.filter((x) => x.uid !== p.uid), p]);
           }
           if (typeof msg.participantCount === 'number') {
             setActiveRoom((prev) => (prev ? { ...prev, participantCount: msg.participantCount as number } : prev));
           }
-        } else if (t === 'room:participant-left') {
+        } else if (evtType === 'room:participant-left') {
           const uid = msg.uid as string;
           setParticipants((prev) => prev.filter((x) => x.uid !== uid));
           if (typeof msg.participantCount === 'number') {
             setActiveRoom((prev) => (prev ? { ...prev, participantCount: msg.participantCount as number } : prev));
           }
-        } else if (t === 'room:participant-updated') {
+        } else if (evtType === 'room:participant-updated') {
           const p = msg.participant as RoomParticipantState;
           if (p) {
             setParticipants((prev) => prev.map((x) => (x.uid === p.uid ? p : x)));
           }
-        } else if (t === 'chat:message') {
+        } else if (evtType === 'chat:message') {
           const message = msg.message as ChatMessage;
           if (message) {
             setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
           }
-        } else if (t === 'soundboard:triggered') {
+        } else if (evtType === 'soundboard:triggered') {
           const sound = msg.sound as SoundboardClip;
           const triggeredBy = msg.triggeredBy as string;
+          const triggeredByUid = typeof msg.triggeredByUid === 'string' ? msg.triggeredByUid : '';
           if (sound) {
+            if (triggeredByUid && mutedSoundboardUidsRef.current[triggeredByUid]) {
+              return;
+            }
             playLocalAudioUrl(sound, true);
-            if (msg.triggeredByUid !== userRef.current?.uid) {
+            if (triggeredByUid !== userRef.current?.uid) {
               pushToast('info', `${triggeredBy} played "${sound.title}"`);
             }
           }
-        } else if (t === 'soundboard:stopped') {
+        } else if (evtType === 'soundboard:stopped') {
           if (playingInfoRef.current && playingInfoRef.current.soundId === msg.soundId) {
             stopLocalAudio();
           }
-        } else if (t === 'soundboard:error' || t === 'chat:error' || t === 'room:error') {
+        } else if (evtType === 'soundboard:error' || evtType === 'chat:error' || evtType === 'room:error') {
           pushToast('error', String(msg.error || 'Action failed.'));
-        } else if (t === 'room:updated') {
+        } else if (evtType === 'room:updated') {
           if (msg.room) {
             const updated = msg.room as RoomSummary;
             setActiveRoom(updated);
             setRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
           }
-        } else if (t === 'room:closed' || t === 'room:kicked' || t === 'room:banned') {
+        } else if (evtType === 'room:closed' || evtType === 'room:kicked' || evtType === 'room:banned') {
           pushToast('warning', String(msg.reason || 'Disconnected from room.'));
           setRoomEpoch(0);
           setActiveRoom(null);
           setParticipants([]);
           setMessages([]);
           setActiveSection('browse');
-        } else if (t === 'mod:force-media') {
+        } else if (evtType === 'mod:force-media') {
           const action = msg.action as 'mute' | 'disable-cam';
           const by = String(msg.by || 'Host');
           pushToast('warning', action === 'mute' ? `Muted by host (${by}).` : `Camera disabled by host (${by}).`);
           for (const listener of modListenersRef.current) {
             listener({ action, by });
           }
-        } else if (t === 'webrtc:offer' || t === 'webrtc:answer' || t === 'webrtc:ice-candidate') {
+        } else if (evtType === 'webrtc:offer' || evtType === 'webrtc:answer' || evtType === 'webrtc:ice-candidate') {
           for (const listener of signalListenersRef.current) {
             listener({
-              type: t,
+              type: evtType,
               fromUid: msg.fromUid as string,
               payload: msg.payload,
             });
+          }
+        } else if (evtType === 'social:presence') {
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          const online = Boolean(msg.online);
+          const status = msg.status as PublicUserSummary['status'];
+          const activeRoomId = (msg.activeRoomId as string | null | undefined) ?? null;
+          const username = typeof msg.username === 'string' ? msg.username : undefined;
+          if (uid) {
+            const patchUser = (u: PublicUserSummary): PublicUserSummary =>
+              u.uid === uid
+                ? { ...u, online, status: status || u.status, activeRoomId, username: username || u.username }
+                : u;
+            setFriends((prev) => prev.map(patchUser));
+            setDmThreads((prev) => prev.map((th) => ({ ...th, otherUser: patchUser(th.otherUser) })));
+            setGroups((prev) => prev.map((g) => ({ ...g, members: g.members.map(patchUser) })));
+          }
+        } else if (evtType === 'social:updated') {
+          refreshSocialOverview();
+        } else if (evtType === 'social:dm-message') {
+          const threadId = typeof msg.threadId === 'string' ? msg.threadId : '';
+          const dm = msg.message as DirectMessageRecord | undefined;
+          if (threadId && dm) {
+            setDmMessagesByThread((prev) => {
+              const existing = prev[threadId] || [];
+              if (existing.some((m) => m.id === dm.id)) return prev;
+              return { ...prev, [threadId]: [...existing, dm] };
+            });
+            const isViewingThread =
+              activeSectionRef.current === 'social' &&
+              socialTabRef.current === 'dms' &&
+              activeDmThreadIdRef.current === threadId;
+            const isFromOther = dm.senderId !== userRef.current?.uid;
+
+            let foundThread = false;
+            setDmThreads((prev) => {
+              const updated = prev.map((th) => {
+                if (th.id !== threadId) return th;
+                foundThread = true;
+                return {
+                  ...th,
+                  lastMessage: dm,
+                  updatedAt: dm.createdAt,
+                  unreadCount: isFromOther && !isViewingThread ? th.unreadCount + 1 : 0,
+                };
+              });
+              return updated.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            });
+            if (!foundThread) {
+              refreshSocialOverview();
+            }
+            if (isViewingThread && isFromOther) {
+              apiFetch(`/api/social/dm/${threadId}/read`, { method: 'POST' }).catch(() => undefined);
+            } else if (isFromOther) {
+              pushToast('info', tRef.current('toast.newDm', { name: dm.senderName }));
+            }
+          }
+        } else if (evtType === 'social:group-message') {
+          const groupId = typeof msg.groupId === 'string' ? msg.groupId : '';
+          const groupName = typeof msg.groupName === 'string' ? msg.groupName : '';
+          const gm = msg.message as GroupMessageRecord | undefined;
+          if (groupId && gm) {
+            setGroupMessagesByGroup((prev) => {
+              const existing = prev[groupId] || [];
+              if (existing.some((m) => m.id === gm.id)) return prev;
+              return { ...prev, [groupId]: [...existing, gm] };
+            });
+            const isViewingGroup =
+              activeSectionRef.current === 'social' &&
+              socialTabRef.current === 'groups' &&
+              activeGroupIdRef.current === groupId;
+            const isFromOther = gm.senderId !== userRef.current?.uid;
+
+            let foundGroup = false;
+            setGroups((prev) => {
+              const updated = prev.map((g) => {
+                if (g.id !== groupId) return g;
+                foundGroup = true;
+                return {
+                  ...g,
+                  lastMessage: gm,
+                  updatedAt: gm.createdAt,
+                  unreadCount: isFromOther && !isViewingGroup ? g.unreadCount + 1 : 0,
+                };
+              });
+              return updated.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            });
+            if (!foundGroup || msg.refresh) {
+              refreshSocialOverview();
+            }
+            if (isViewingGroup && isFromOther) {
+              apiFetch(`/api/social/groups/${groupId}/read`, { method: 'POST' }).catch(() => undefined);
+            } else if (isFromOther && gm.type === 'chat') {
+              pushToast(
+                'info',
+                tRef.current('toast.newGroupMsg', { name: gm.senderName, group: groupName || 'Group' })
+              );
+            }
+          }
+        } else if (evtType === 'social:group-call') {
+          const groupId = typeof msg.groupId === 'string' ? msg.groupId : '';
+          const groupName = typeof msg.groupName === 'string' ? msg.groupName : '';
+          const roomId = typeof msg.roomId === 'string' ? msg.roomId : '';
+          const inviteCode = typeof msg.inviteCode === 'string' ? msg.inviteCode : '';
+          const startedBy = typeof msg.startedBy === 'string' ? msg.startedBy : '';
+          const startedByUid = typeof msg.startedByUid === 'string' ? msg.startedByUid : '';
+          const gm = msg.message as GroupMessageRecord | undefined;
+          if (groupId && gm) {
+            setGroupMessagesByGroup((prev) => {
+              const existing = prev[groupId] || [];
+              if (existing.some((m) => m.id === gm.id)) return prev;
+              return { ...prev, [groupId]: [...existing, gm] };
+            });
+            setGroups((prev) =>
+              prev
+                .map((g) =>
+                  g.id === groupId
+                    ? {
+                        ...g,
+                        activeRoomId: roomId,
+                        activeInviteCode: inviteCode,
+                        lastMessage: gm,
+                        updatedAt: gm.createdAt,
+                      }
+                    : g
+                )
+                .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            );
+            if (startedByUid !== userRef.current?.uid) {
+              pushToast('info', `${groupName}: ${tRef.current('social.groupCallStarted', { name: startedBy })}`);
+            }
+          } else {
+            refreshSocialOverview();
           }
         }
       };
@@ -502,9 +784,9 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [hasToken, playLocalAudioUrl, pushToast, stopLocalAudio]);
+  }, [apiFetch, hasToken, playLocalAudioUrl, pushToast, refreshSocialOverview, stopLocalAudio]);
 
-  // Token renovado: re-autenticar no socket aberto em vez de o recriar
+  // Re-auth on existing socket when Firebase token rotates
   const lastSentTokenRef = useRef<string | null>(null);
   useEffect(() => {
     const ws = wsRef.current;
@@ -571,6 +853,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (hasToken) {
       refreshRooms();
       refreshSounds();
+      refreshSocialOverview();
       apiFetch('/api/ice-servers')
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -578,7 +861,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(() => undefined);
     }
-  }, [apiFetch, hasToken, refreshRooms, refreshSounds]);
+  }, [apiFetch, hasToken, refreshRooms, refreshSocialOverview, refreshSounds]);
 
   const enterAsGuest = useCallback(
     async (username: string) => {
@@ -595,9 +878,10 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       storeGuestToken(data.token);
       setToken(data.token);
       setUser(data.profile);
-      pushToast('success', `Entered CallFoxy as guest "${data.profile.username}".`);
+      syncLanguageFromProfile(data.profile?.preferredLanguage);
+      pushToast('success', tRef.current('toast.guestEntered', { name: data.profile.username }));
     },
-    [pushToast]
+    [pushToast, syncLanguageFromProfile]
   );
 
   const loginWithGoogle = useCallback(async () => {
@@ -621,6 +905,15 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     setParticipants([]);
     setMessages([]);
     setRoomEpoch(0);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setDmThreads([]);
+    setGroups([]);
+    setActiveDmThreadId(null);
+    setDmMessagesByThread({});
+    setActiveGroupId(null);
+    setGroupMessagesByGroup({});
     setGuestToken(null);
     storeGuestToken(null);
     setToken(null);
@@ -629,7 +922,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     if (firebaseUser) {
       await signOutFirebase();
     }
-    pushToast('info', 'Signed out of CallFoxy.');
+    pushToast('info', tRef.current('toast.signedOut'));
   }, [firebaseUser, pushToast, sendWsMessage, stopLocalAudio]);
 
   const createRoom = useCallback(
@@ -724,22 +1017,23 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
       setUser(data.profile);
+      if (data.profile?.preferredLanguage) {
+        syncLanguageFromProfile(data.profile.preferredLanguage);
+      }
       await syncFirebaseUserProfile(data.profile).catch(() => undefined);
-      if (!options?.silent) pushToast('success', 'Profile saved.');
+      if (!options?.silent) pushToast('success', tRef.current('toast.profileSaved'));
       return data.profile;
     },
-    [apiFetch, pushToast]
+    [apiFetch, pushToast, syncLanguageFromProfile]
   );
 
   const setSoundboardPrefs = useCallback(
     (patch: { soundboardVolume?: number; soundboardMuted?: boolean }) => {
-      // 1) muda já no ecrã e no som que está a tocar
       setUser((prev) => (prev ? { ...prev, ...patch } : prev));
       if (typeof patch.soundboardVolume === 'number' && audioPlayerRef.current) {
         audioPlayerRef.current.volume = Math.max(0, Math.min(1, patch.soundboardVolume));
       }
       if (patch.soundboardMuted) stopLocalAudio();
-      // 2) grava no servidor só quando o utilizador pára de mexer, sem notificação
       if (prefsSaveTimerRef.current) window.clearTimeout(prefsSaveTimerRef.current);
       prefsSaveTimerRef.current = window.setTimeout(() => {
         prefsSaveTimerRef.current = null;
@@ -776,7 +1070,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       }
       setUser(data.profile);
       await syncFirebaseUserProfile(data.profile).catch(() => undefined);
-      pushToast('success', 'Profile picture updated.');
+      pushToast('success', tRef.current('toast.avatarUpdated'));
       return data.avatarUrl;
     },
     [apiFetch, pushToast]
@@ -814,7 +1108,7 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
       }
       const clip = data.sound as SoundboardClip;
       setSounds((prev) => [clip, ...prev]);
-      pushToast('success', `Uploaded "${clip.title}" (not auto-played).`);
+      pushToast('success', `Uploaded "${clip.title}".`);
       return clip;
     },
     [apiFetch, pushToast]
@@ -857,6 +1151,275 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
     [playLocalAudioUrl, sendWsMessage]
   );
 
+  // ---------- Social Actions ----------
+  const searchSocialUsers = useCallback(
+    async (query: string): Promise<PublicUserSummary[]> => {
+      const res = await apiFetch(`/api/social/search?q=${encodeURIComponent(query)}`);
+      if (!res.ok) return [];
+      const data = await readJson(res);
+      return Array.isArray(data.users) ? data.users : [];
+    },
+    [apiFetch]
+  );
+
+  const sendFriendRequest = useCallback(
+    async (targetUid: string, targetName?: string): Promise<boolean> => {
+      const res = await apiFetch('/api/social/friends/request', {
+        method: 'POST',
+        body: JSON.stringify({ targetUid }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        pushToast('error', data.error || 'Could not send friend request.');
+        return false;
+      }
+      if (data.request) {
+        syncFriendRequestToFirestore(data.request).catch(() => undefined);
+      }
+      await refreshSocialOverview();
+      const displayName = targetName || data.request?.toUsername || targetUid;
+      if (data.autoAccepted) {
+        pushToast('success', tRef.current('toast.friendAccepted', { name: displayName }));
+      } else {
+        pushToast('success', tRef.current('toast.friendRequestSent', { name: displayName }));
+      }
+      return true;
+    },
+    [apiFetch, pushToast, refreshSocialOverview]
+  );
+
+  const respondFriendRequest = useCallback(
+    async (requestId: string, action: 'accept' | 'decline'): Promise<boolean> => {
+      const res = await apiFetch('/api/social/friends/respond', {
+        method: 'POST',
+        body: JSON.stringify({ requestId, action }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        pushToast('error', data.error || 'Failed to update friend request.');
+        return false;
+      }
+      if (data.request) {
+        syncFriendRequestToFirestore(data.request).catch(() => undefined);
+        if (action === 'accept') {
+          syncFriendLinkToFirestore({
+            uid: data.request.fromUid,
+            username: data.request.fromUsername,
+            avatarUrl: data.request.fromAvatar,
+          }).catch(() => undefined);
+          pushToast('success', tRef.current('toast.friendAccepted', { name: data.request.fromUsername }));
+        }
+      }
+      await refreshSocialOverview();
+      return true;
+    },
+    [apiFetch, pushToast, refreshSocialOverview]
+  );
+
+  const removeFriend = useCallback(
+    async (friendUid: string, friendName?: string) => {
+      const res = await apiFetch(`/api/social/friends/${friendUid}`, { method: 'DELETE' });
+      if (res.ok) {
+        await refreshSocialOverview();
+        pushToast('info', tRef.current('toast.friendRemoved', { name: friendName || friendUid }));
+      }
+    },
+    [apiFetch, pushToast, refreshSocialOverview]
+  );
+
+  const selectDmThread = useCallback(
+    async (threadId: string | null) => {
+      setActiveDmThreadId(threadId);
+      if (!threadId) return;
+      const res = await apiFetch(`/api/social/dm/${threadId}/messages`);
+      if (res.ok) {
+        const data = await readJson(res);
+        setDmMessagesByThread((prev) => ({ ...prev, [threadId]: data.messages || [] }));
+        setDmThreads((prev) => prev.map((th) => (th.id === threadId ? { ...th, unreadCount: 0 } : th)));
+      }
+    },
+    [apiFetch]
+  );
+
+  const openDmWithUser = useCallback(
+    async (targetUid: string, options?: { navigate?: boolean }): Promise<DirectThreadSummary | null> => {
+      const res = await apiFetch('/api/social/dm/thread', {
+        method: 'POST',
+        body: JSON.stringify({ targetUid }),
+      });
+      const data = await readJson(res);
+      if (!res.ok || !data.thread) {
+        pushToast('error', data.error || 'Could not open direct messages.');
+        return null;
+      }
+      const thread = data.thread as DirectThreadSummary;
+      setDmMessagesByThread((prev) => ({ ...prev, [thread.id]: data.messages || [] }));
+      setDmThreads((prev) => {
+        const others = prev.filter((t) => t.id !== thread.id);
+        return [{ ...thread, unreadCount: 0 }, ...others];
+      });
+      setActiveDmThreadId(thread.id);
+      if (options?.navigate !== false) {
+        setSocialTab('dms');
+        setActiveSection('social');
+      }
+      return thread;
+    },
+    [apiFetch, pushToast]
+  );
+
+  const sendDmMessage = useCallback(
+    async (threadId: string, content: string): Promise<boolean> => {
+      const res = await apiFetch(`/api/social/dm/${threadId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        pushToast('error', data.error || 'Could not send message.');
+        return false;
+      }
+      const dm = data.message as DirectMessageRecord;
+      if (dm) {
+        setDmMessagesByThread((prev) => {
+          const existing = prev[threadId] || [];
+          return existing.some((m) => m.id === dm.id) ? prev : { ...prev, [threadId]: [...existing, dm] };
+        });
+        const thread = dmThreads.find((t) => t.id === threadId);
+        if (thread) {
+          syncDmMessageToFirestore(threadId, thread.participantIds, dm).catch(() => undefined);
+        }
+      }
+      return true;
+    },
+    [apiFetch, dmThreads, pushToast]
+  );
+
+  const selectGroup = useCallback(
+    async (groupId: string | null) => {
+      setActiveGroupId(groupId);
+      if (!groupId) return;
+      const res = await apiFetch(`/api/social/groups/${groupId}/messages`);
+      if (res.ok) {
+        const data = await readJson(res);
+        setGroupMessagesByGroup((prev) => ({ ...prev, [groupId]: data.messages || [] }));
+        setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, unreadCount: 0 } : g)));
+      }
+    },
+    [apiFetch]
+  );
+
+  const createPrivateGroup = useCallback(
+    async (name: string, memberIds: string[]): Promise<GroupChatSummary | null> => {
+      const res = await apiFetch('/api/social/groups', {
+        method: 'POST',
+        body: JSON.stringify({ name, memberIds }),
+      });
+      const data = await readJson(res);
+      if (!res.ok || !data.group) {
+        pushToast('error', data.error || 'Could not create private group.');
+        return null;
+      }
+      const created = data.group as GroupChatSummary;
+      setGroups((prev) => [created, ...prev.filter((g) => g.id !== created.id)]);
+      setGroupMessagesByGroup((prev) => ({ ...prev, [created.id]: data.messages || [] }));
+      setActiveGroupId(created.id);
+      syncGroupToFirestore(created).catch(() => undefined);
+      pushToast('success', tRef.current('toast.groupCreated', { name: created.name }));
+      return created;
+    },
+    [apiFetch, pushToast]
+  );
+
+  const inviteUserToGroup = useCallback(
+    async (groupId: string, targetUid: string, targetName?: string): Promise<boolean> => {
+      const res = await apiFetch(`/api/social/groups/${groupId}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ targetUid }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        pushToast('error', data.error || 'Could not add user to group.');
+        return false;
+      }
+      if (data.group) {
+        setGroups((prev) => prev.map((g) => (g.id === groupId ? data.group : g)));
+        syncGroupToFirestore(data.group).catch(() => undefined);
+      }
+      const gName = data.group?.name || 'Group';
+      pushToast('success', tRef.current('toast.memberInvited', { name: targetName || targetUid, group: gName }));
+      return true;
+    },
+    [apiFetch, pushToast]
+  );
+
+  const leavePrivateGroup = useCallback(
+    async (groupId: string) => {
+      const uid = userRef.current?.uid;
+      if (!uid) return;
+      const res = await apiFetch(`/api/social/groups/${groupId}/members/${uid}`, { method: 'DELETE' });
+      if (res.ok) {
+        setGroups((prev) => prev.filter((g) => g.id !== groupId));
+        if (activeGroupIdRef.current === groupId) setActiveGroupId(null);
+      }
+    },
+    [apiFetch]
+  );
+
+  const sendGroupMessage = useCallback(
+    async (groupId: string, content: string): Promise<boolean> => {
+      const res = await apiFetch(`/api/social/groups/${groupId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        pushToast('error', data.error || 'Could not send group message.');
+        return false;
+      }
+      const gm = data.message as GroupMessageRecord;
+      if (gm) {
+        setGroupMessagesByGroup((prev) => {
+          const existing = prev[groupId] || [];
+          return existing.some((m) => m.id === gm.id) ? prev : { ...prev, [groupId]: [...existing, gm] };
+        });
+        syncGroupMessageToFirestore(groupId, gm).catch(() => undefined);
+      }
+      return true;
+    },
+    [apiFetch, pushToast]
+  );
+
+  const startGroupCall = useCallback(
+    async (groupId: string): Promise<boolean> => {
+      const res = await apiFetch(`/api/social/groups/${groupId}/call`, { method: 'POST' });
+      const data = await readJson(res);
+      if (!res.ok || !data.room) {
+        pushToast('error', data.error || 'Could not start group call.');
+        return false;
+      }
+      return joinRoom({ roomId: data.room.id, inviteCode: data.inviteCode });
+    },
+    [apiFetch, joinRoom, pushToast]
+  );
+
+  const joinGroupCall = useCallback(
+    async (group: GroupChatSummary): Promise<boolean> => {
+      if (!group.activeRoomId) return false;
+      return joinRoom({
+        roomId: group.activeRoomId,
+        inviteCode: group.activeInviteCode || undefined,
+      });
+    },
+    [joinRoom]
+  );
+
+  const socialUnreadCount = useMemo(() => {
+    const dmUnread = dmThreads.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+    const groupUnread = groups.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+    return dmUnread + groupUnread + incomingRequests.length;
+  }, [dmThreads, groups, incomingRequests.length]);
+
   return (
     <CallFoxyContext.Provider
       value={{
@@ -867,6 +1430,8 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         wsStatus,
         activeSection,
         setActiveSection,
+        socialTab,
+        setSocialTab,
         rooms,
         loadingRooms,
         activeRoom,
@@ -877,9 +1442,12 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         invitations,
         sounds,
         playingSoundId,
+        mutedSoundboardUids,
+        toggleMuteUserSoundboard,
         toasts,
         pushToast,
         dismissToast,
+        changeLanguage,
         enterAsGuest,
         loginWithGoogle,
         loginWithEmail,
@@ -906,6 +1474,31 @@ export function CallFoxyProvider({ children }: { children: React.ReactNode }) {
         refreshActiveRoomDetails,
         roomEpoch,
         iceServers,
+        friends,
+        incomingRequests,
+        outgoingRequests,
+        dmThreads,
+        groups,
+        activeDmThreadId,
+        dmMessagesByThread,
+        activeGroupId,
+        groupMessagesByGroup,
+        socialUnreadCount,
+        refreshSocialOverview,
+        searchSocialUsers,
+        sendFriendRequest,
+        respondFriendRequest,
+        removeFriend,
+        openDmWithUser,
+        selectDmThread,
+        sendDmMessage,
+        createPrivateGroup,
+        inviteUserToGroup,
+        leavePrivateGroup,
+        selectGroup,
+        sendGroupMessage,
+        startGroupCall,
+        joinGroupCall,
       }}
     >
       {children}

@@ -13,6 +13,7 @@ import {
   MicOff,
   Monitor,
   MonitorOff,
+  MoreVertical,
   Music2,
   PhoneOff,
   Plus,
@@ -23,25 +24,31 @@ import {
   UserMinus,
   Users,
   Video,
-  Volume2,
   VideoOff,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
 import { useWebRTC } from '../hooks/useWebRTC';
 import { SoundboardPanel } from './SoundboardPanel';
 import { EffectsPanel } from './EffectsPanel';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  GroupInviteModal,
+  ParticipantContextMenu,
+  type ParticipantFriendStatus,
+} from './ParticipantContextMenu';
 import { syncMessageToFirestore, syncRoomToFirestore, deleteRoomFromFirestore } from '../firebase';
+import type { RoomParticipantState } from '../types/callfoxy';
 import type { RoomTheme } from '../utils/validation';
 
 const DEFAULT_AVATAR = '/src/assets/images/avatar_fox_orange_1796410113166.jpg';
 const AUTOPLAY_BLOCKED_EVENT = 'callfoxy:autoplay-blocked';
 
-// Se o navegador (sobretudo no telemóvel) bloquear a reprodução automática, avisar a sala
-// para mostrar o botão "Tocar para ativar o som" em vez de ficar em silêncio/imagem parada.
 function playMediaElement(el: HTMLMediaElement) {
   el.play().catch((err: unknown) => {
     const name = err instanceof DOMException ? err.name : '';
@@ -64,7 +71,6 @@ function StreamVideo({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // O React nem sempre aplica "muted" antes do play(); no iPhone isso bloqueava o vídeo
     el.muted = muted;
     if (muted) el.setAttribute('muted', '');
     el.srcObject = stream;
@@ -73,18 +79,29 @@ function StreamVideo({
   return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
 }
 
-function StreamAudio({ stream, kind }: { stream: MediaStream | null; kind?: 'media' | 'screen' }) {
+function StreamAudio({
+  stream,
+  kind,
+  muted = false,
+  volume = 1,
+}: {
+  stream: MediaStream | null;
+  kind?: 'media' | 'screen';
+  muted?: boolean;
+  volume?: number;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.srcObject = stream;
+    el.muted = muted;
+    el.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
     if (stream) playMediaElement(el);
-  }, [stream]);
+  }, [stream, muted, volume]);
   return <audio ref={ref} autoPlay playsInline data-peer-audio={kind} className="hidden" />;
 }
 
-// Foto de perfil com recurso: se a imagem falhar (ex.: ficheiro apagado no servidor), mostra a raposa
 function AvatarImg({ src, alt, className }: { src?: string; alt: string; className?: string }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [src]);
@@ -99,7 +116,6 @@ function AvatarImg({ src, alt, className }: { src?: string; alt: string; classNa
   );
 }
 
-// Ecrã cheio: usa a API normal; no iPhone (que não a tem para <div>) usa o ecrã cheio do próprio vídeo
 function toggleFullscreen(container: HTMLElement | null) {
   if (!container) return;
   const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
@@ -113,7 +129,6 @@ function toggleFullscreen(container: HTMLElement | null) {
   if (el.requestFullscreen) {
     el.requestFullscreen()
       .then(() => {
-        // Em telemóveis, rodar para horizontal quando possível
         const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
         orientation?.lock?.('landscape').catch(() => undefined);
       })
@@ -147,6 +162,15 @@ function useIsFullscreen(): Element | null {
 
 const EMOJI_SHORTCUTS = ['👋', '🔥', '🎧', '🎉', '👍', '😂'];
 
+interface ScreenTileItem {
+  key: string;
+  ownerUid: string;
+  username: string;
+  hasAudio: boolean;
+  stream: MediaStream | null;
+  isLocal: boolean;
+}
+
 export function ActiveRoomView() {
   const {
     user,
@@ -168,10 +192,21 @@ export function ActiveRoomView() {
     refreshActiveRoomDetails,
     roomEpoch,
     iceServers,
+    friends,
+    incomingRequests,
+    outgoingRequests,
+    groups,
+    mutedSoundboardUids,
+    toggleMuteUserSoundboard,
+    sendFriendRequest,
+    respondFriendRequest,
+    openDmWithUser,
+    createPrivateGroup,
+    inviteUserToGroup,
   } = useCallFoxy();
+  const { t } = useLanguage();
 
   const fullscreenEl = useIsFullscreen();
-  const spotlightRef = useRef<HTMLDivElement | null>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
   useEffect(() => {
     const onBlocked = () => setAudioBlocked(true);
@@ -191,6 +226,16 @@ export function ActiveRoomView() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [hostModalOpen, setHostModalOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [dismissDesktopShareHint, setDismissDesktopShareHint] = useState(false);
+
+  // Context Menu & Group Invite Modal
+  const [contextMenu, setContextMenu] = useState<{
+    participant: RoomParticipantState;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [groupInviteTarget, setGroupInviteTarget] = useState<RoomParticipantState | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
 
   // Confirmations
   const [banTarget, setBanTarget] = useState<{ uid: string; username: string } | null>(null);
@@ -223,14 +268,12 @@ export function ActiveRoomView() {
 
   const { handleSignalingEvent, toggleMic, toggleCam } = webrtc;
 
-  // Wire signaling events into WebRTC hook
   useEffect(() => {
     return registerSignalListener((event) => {
       handleSignalingEvent(event);
     });
   }, [registerSignalListener, handleSignalingEvent]);
 
-  // Wire host forced mute / disable-cam enforcement
   useEffect(() => {
     return registerModForceListener((event) => {
       if (event.action === 'mute') {
@@ -241,7 +284,6 @@ export function ActiveRoomView() {
     });
   }, [registerModForceListener, toggleMic, toggleCam]);
 
-  // Auto-scroll chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
@@ -259,36 +301,71 @@ export function ActiveRoomView() {
     }
   }, [activeRoom]);
 
-  const activeScreenShare = useMemo(() => {
-    if (webrtc.localScreenStream && user) {
-      return {
-        uid: user.uid,
+  // Clear context menu if participant leaves
+  useEffect(() => {
+    if (!contextMenu) return;
+    if (!participants.some((p) => p.uid === contextMenu.participant.uid)) {
+      setContextMenu(null);
+    }
+  }, [contextMenu, participants]);
+
+  // Virtual Screen-Share Participant Tiles (local + every sharing remote peer)
+  const screenTiles = useMemo<ScreenTileItem[]>(() => {
+    const list: ScreenTileItem[] = [];
+    if (user && webrtc.screenSharing && webrtc.localScreenStream) {
+      list.push({
+        key: `screen-${user.uid}`,
+        ownerUid: user.uid,
         username: user.username,
         hasAudio: webrtc.screenHasAudio,
         stream: webrtc.localScreenStream,
         isLocal: true,
-      };
+      });
     }
     for (const p of participants) {
       if (p.uid !== user?.uid && p.screenSharing) {
         const entry = webrtc.peerEntries[p.uid];
-        if (entry?.screenStream) {
-          return {
-            uid: p.uid,
-            username: p.username,
-            hasAudio: p.screenHasAudio,
-            stream: entry.screenStream,
-            isLocal: false,
-          };
-        }
+        list.push({
+          key: `screen-${p.uid}`,
+          ownerUid: p.uid,
+          username: p.username,
+          hasAudio: p.screenHasAudio,
+          stream: entry?.screenStream || null,
+          isLocal: false,
+        });
       }
     }
-    return null;
-  }, [participants, user, webrtc.localScreenStream, webrtc.peerEntries, webrtc.screenHasAudio]);
+    return list;
+  }, [participants, user, webrtc.localScreenStream, webrtc.peerEntries, webrtc.screenHasAudio, webrtc.screenSharing]);
 
   if (!activeRoom || !user) return null;
 
   const isHost = activeRoom.hostId === user.uid;
+  const totalStageTiles = participants.length + screenTiles.length;
+  const supportsScreenShare =
+    typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const openParticipantMenu = (participant: RoomParticipantState, x: number, y: number) => {
+    if (participant.uid === user.uid) return;
+    setContextMenu({ participant, x, y });
+  };
+
+  const getFriendStatus = (uid: string): { status: ParticipantFriendStatus; incomingRequestId?: string } => {
+    if (friends.some((f) => f.uid === uid)) return { status: 'friends' };
+    if (outgoingRequests.some((r) => r.toUid === uid && r.status === 'pending')) {
+      return { status: 'outgoing' };
+    }
+    const incoming = incomingRequests.find((r) => r.fromUid === uid && r.status === 'pending');
+    if (incoming) return { status: 'incoming', incomingRequestId: incoming.id };
+    return { status: 'none' };
+  };
 
   const handleLeave = () => {
     webrtc.cleanupAllMedia();
@@ -309,10 +386,10 @@ export function ActiveRoomView() {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(true);
-      pushToast('success', `Copied invite code ${code}`);
+      pushToast('success', `${t('common.copied')}: ${code}`);
       window.setTimeout(() => setCopiedCode(false), 2000);
     } catch {
-      pushToast('info', `Invite code: ${code}`);
+      pushToast('info', code);
     }
   };
 
@@ -320,7 +397,7 @@ export function ActiveRoomView() {
     const res = await apiFetch(`/api/rooms/${activeRoom.id}/invitations`, { method: 'POST' });
     if (res.ok) {
       await refreshActiveRoomDetails();
-      pushToast('success', 'New invitation code generated.');
+      pushToast('success', t('room.generateCode'));
     }
   };
 
@@ -328,7 +405,6 @@ export function ActiveRoomView() {
     const res = await apiFetch(`/api/rooms/${activeRoom.id}/invitations/${inviteId}`, { method: 'DELETE' });
     if (res.ok) {
       await refreshActiveRoomDetails();
-      pushToast('info', 'Invitation revoked.');
     }
   };
 
@@ -340,8 +416,6 @@ export function ActiveRoomView() {
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       pushToast('error', data.error || 'Moderation failed.');
-    } else {
-      pushToast('info', action === 'mute' ? 'Participant muted.' : 'Participant camera disabled.');
     }
   };
 
@@ -351,7 +425,7 @@ export function ActiveRoomView() {
       body: JSON.stringify({ targetUid }),
     });
     if (res.ok) {
-      pushToast('info', `Removed ${username} from the room.`);
+      pushToast('info', `${username}`);
     }
   };
 
@@ -364,7 +438,6 @@ export function ActiveRoomView() {
     setBanTarget(null);
     if (res.ok) {
       await refreshActiveRoomDetails();
-      pushToast('warning', `Banned ${banTarget.username} from this room.`);
     }
   };
 
@@ -372,7 +445,6 @@ export function ActiveRoomView() {
     const res = await apiFetch(`/api/rooms/${activeRoom.id}/bans/${targetUid}`, { method: 'DELETE' });
     if (res.ok) {
       await refreshActiveRoomDetails();
-      pushToast('success', 'User unbanned.');
     }
   };
 
@@ -400,17 +472,14 @@ export function ActiveRoomView() {
       syncRoomToFirestore(data.room).catch(() => undefined);
     }
     setHostModalOpen(false);
-    pushToast('success', 'Room settings updated.');
+    pushToast('success', t('toast.profileSaved'));
   };
 
   const handleClearPasscode = async () => {
-    const res = await apiFetch(`/api/rooms/${activeRoom.id}`, {
+    await apiFetch(`/api/rooms/${activeRoom.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ clearPasscode: true }),
     });
-    if (res.ok) {
-      pushToast('info', 'Room passcode removed.');
-    }
   };
 
   const handleDeleteRoom = async () => {
@@ -435,35 +504,36 @@ export function ActiveRoomView() {
           ? 'from-rose-500 to-orange-500'
           : 'from-[#FF6B2C] via-[#EC4899] to-[#8B5CF6]';
 
+  const contextMenuFriendInfo = contextMenu ? getFriendStatus(contextMenu.participant.uid) : null;
+  const contextMenuPeerPref = contextMenu ? webrtc.peerAudioPrefs[contextMenu.participant.uid] : undefined;
+
   return (
-    // 100dvh em vez de 100vh: no telemóvel o 100vh inclui a barra do navegador e a barra
-    // de controlos (micro/câmara) ficava escondida por baixo do ecrã
     <div className="h-[calc(100dvh-4rem)] bg-[#0B0C10] flex flex-col overflow-hidden">
       {/* Room Header Bar */}
       <div className={`h-1 w-full bg-gradient-to-r ${themeLine} shrink-0`} />
-      <div className="bg-[#13151C] border-b border-white/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="bg-[#13151C] border-b border-white/8 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="font-display text-base sm:text-lg font-bold text-white truncate">
+              <h1 className="font-display text-sm sm:text-lg font-bold text-white truncate">
                 {activeRoom.name}
               </h1>
               {activeRoom.hasPasscode && (
                 <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-label="Passcode protected" />
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
-              <span>{activeRoom.isPublic ? 'Public' : 'Private'}</span>
+            <div className="flex flex-wrap items-center gap-x-2 text-[11px] sm:text-xs text-zinc-400">
+              <span>{activeRoom.isPublic ? t('common.public') : t('common.private')}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                {participants.length} / {activeRoom.maxParticipants} participants
+                {t('room.participantsCount', { count: participants.length, max: activeRoom.maxParticipants })}
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
                 {wsStatus === 'connected' ? (
                   <>
                     <Wifi className="w-3 h-3 text-emerald-400" />
-                    <span className="text-emerald-300">Connected</span>
+                    <span className="text-emerald-300">{t('room.connected')}</span>
                   </>
                 ) : (
                   <>
@@ -476,17 +546,17 @@ export function ActiveRoomView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
               if (isHost) refreshActiveRoomDetails();
               setInviteOpen(true);
             }}
-            className="px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-9 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <KeyRound className="w-3.5 h-3.5 text-orange-400" />
-            <span className="hidden sm:inline">Invite</span>
+            <span className="hidden sm:inline">{t('room.invite')}</span>
           </button>
 
           {isHost && (
@@ -496,57 +566,57 @@ export function ActiveRoomView() {
                 refreshActiveRoomDetails();
                 setHostModalOpen(true);
               }}
-              className="px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-9 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Settings2 className="w-3.5 h-3.5 text-pink-400" />
-              <span className="hidden sm:inline">Host Controls</span>
+              <span className="hidden sm:inline">{t('room.hostControls')}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleLeave}
-            className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-9 px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <PhoneOff className="w-3.5 h-3.5" />
-            <span>Leave</span>
+            <span>{t('room.leave')}</span>
           </button>
         </div>
       </div>
 
       {/* Mobile View Switcher */}
-      <div className="lg:hidden bg-[#13151C] border-b border-white/8 px-3 py-2 grid grid-cols-3 gap-1.5 shrink-0">
+      <div className="lg:hidden bg-[#13151C] border-b border-white/8 px-3 py-1.5 grid grid-cols-3 gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setMobilePanel('stage')}
-          className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+          className={`min-h-9 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
             mobilePanel === 'stage' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400'
           }`}
         >
-          Stage
+          {t('room.tabStage')}
         </button>
         <button
           type="button"
           onClick={() => setMobilePanel('participants')}
-          className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+          className={`min-h-9 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
             mobilePanel === 'participants' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400'
           }`}
         >
-          People ({participants.length})
+          {t('room.tabPeople', { count: participants.length })}
         </button>
         <button
           type="button"
           onClick={() => setMobilePanel('drawer')}
-          className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+          className={`min-h-9 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
             mobilePanel === 'drawer' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400'
           }`}
         >
-          Chat & Tools
+          {t('room.tabTools')}
         </button>
       </div>
 
       {/* Main 3-Column Discord-Inspired Workspace */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
         {/* Left: Participant Sidebar */}
         <aside
           aria-label="Room participants"
@@ -557,7 +627,7 @@ export function ActiveRoomView() {
           <div className="px-4 py-3 border-b border-white/8 flex items-center justify-between">
             <span className="text-xs font-semibold text-zinc-300 flex items-center gap-2">
               <Users className="w-3.5 h-3.5 text-orange-400" />
-              Participants ({participants.length})
+              {t('room.participantsHeader', { count: participants.length })}
             </span>
           </div>
 
@@ -566,19 +636,37 @@ export function ActiveRoomView() {
               const isSelf = p.uid === user.uid;
               const peer = webrtc.peerEntries[p.uid];
               const retryCount = webrtc.reconnectingPeers[p.uid];
+              const peerAudioPref = webrtc.peerAudioPrefs[p.uid];
+              const isLocallyMuted = Boolean(peerAudioPref?.muted);
+              const isSbMuted = Boolean(mutedSoundboardUids[p.uid]);
               const connLabel = isSelf
-                ? 'Local'
+                ? t('room.connLocal')
                 : retryCount
-                  ? `Reconnecting (${retryCount})`
+                  ? t('room.connReconnecting', { count: retryCount })
                   : peer?.connectionState === 'connected'
-                    ? 'Connected'
+                    ? t('room.connConnected')
                     : peer?.connectionState === 'failed'
-                      ? 'Failed'
-                      : 'Connecting';
+                      ? t('room.connFailed')
+                      : t('room.connConnecting');
 
               return (
                 <div
                   key={p.uid}
+                  onContextMenu={(e) => {
+                    if (isSelf) return;
+                    e.preventDefault();
+                    openParticipantMenu(p, e.clientX, e.clientY);
+                  }}
+                  onTouchStart={(e) => {
+                    if (isSelf || e.touches.length !== 1) return;
+                    const touch = e.touches[0];
+                    clearLongPress();
+                    longPressTimerRef.current = window.setTimeout(() => {
+                      openParticipantMenu(p, touch.clientX, touch.clientY);
+                    }, 500);
+                  }}
+                  onTouchMove={clearLongPress}
+                  onTouchEnd={clearLongPress}
                   className={`p-2.5 rounded-xl bg-[#1A1D26] border transition-colors space-y-2 ${
                     p.speaking ? 'border-emerald-500/60' : 'border-white/6'
                   }`}
@@ -598,14 +686,20 @@ export function ActiveRoomView() {
                           {p.isHost && (
                             <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-label="Room host" />
                           )}
+                          {(isLocallyMuted || isSbMuted) && (
+                            <VolumeX
+                              className="w-3.5 h-3.5 text-rose-400 shrink-0"
+                              aria-label={t('room.locallyMuted')}
+                            />
+                          )}
                         </div>
                         <p className="text-[11px] text-zinc-400 truncate">
-                          {p.isGuest ? 'Guest' : 'Member'} · {connLabel}
+                          {p.isGuest ? t('common.guest') : t('common.member')} · {connLabel}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {p.micMuted ? (
                         <MicOff className="w-3.5 h-3.5 text-rose-400" aria-label="Microphone muted" />
                       ) : (
@@ -619,6 +713,20 @@ export function ActiveRoomView() {
                       {p.screenSharing && (
                         <Monitor className="w-3.5 h-3.5 text-orange-400" aria-label="Sharing screen" />
                       )}
+                      {!isSelf && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openParticipantMenu(p, rect.left, rect.bottom + 6);
+                          }}
+                          aria-label={t('ctx.openMenu', { name: p.username })}
+                          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -628,27 +736,26 @@ export function ActiveRoomView() {
                       <button
                         type="button"
                         onClick={() => handleModMedia(p.uid, 'mute')}
-                        title={`Mute ${p.username}`}
+                        title={`${t('room.muteBtn')} ${p.username}`}
                         aria-label={`Mute ${p.username}`}
                         className="px-2 py-1 rounded-md bg-[#0B0C10] hover:bg-white/10 text-[11px] text-zinc-300 cursor-pointer"
                       >
-                        Mute
+                        {t('room.muteBtn')}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleModMedia(p.uid, 'disable-cam')}
-                        title={`Disable ${p.username}'s camera`}
+                        title={`${t('room.camOffBtn')} ${p.username}`}
                         aria-label={`Disable camera for ${p.username}`}
                         className="px-2 py-1 rounded-md bg-[#0B0C10] hover:bg-white/10 text-[11px] text-zinc-300 cursor-pointer"
                       >
-                        Cam Off
+                        {t('room.camOffBtn')}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleKick(p.uid, p.username)}
                         aria-label={`Kick ${p.username}`}
-                        className="p-1 rounded-md bg-[#0B0C10] hover:bg-amber-500/20 text-amber-300 cursor-pointer"
-                        title="Kick participant"
+                        className="p-1.5 rounded-md bg-[#0B0C10] hover:bg-amber-500/20 text-amber-300 cursor-pointer"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
                       </button>
@@ -656,8 +763,7 @@ export function ActiveRoomView() {
                         type="button"
                         onClick={() => setBanTarget({ uid: p.uid, username: p.username })}
                         aria-label={`Ban ${p.username}`}
-                        className="p-1 rounded-md bg-[#0B0C10] hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                        title="Ban participant"
+                        className="p-1.5 rounded-md bg-[#0B0C10] hover:bg-rose-500/20 text-rose-400 cursor-pointer"
                       >
                         <Ban className="w-3.5 h-3.5" />
                       </button>
@@ -669,24 +775,41 @@ export function ActiveRoomView() {
           </div>
         </aside>
 
-        {/* Center: Voice / Video / Screen Share Stage */}
+        {/* Center: Unified Voice / Video / Virtual Screen-Share Stage */}
         <section
           aria-label="Voice and video stage"
           className={`${
             mobilePanel === 'stage' ? 'flex' : 'hidden lg:flex'
           } lg:col-span-5 flex-col min-h-0 bg-[#0B0C10]`}
         >
-          {/* Remote WebRTC Audio Players (mic + screen-share audio) */}
-          {Object.values(webrtc.peerEntries).map((entry) => (
-            <React.Fragment key={`audio-${entry.peerId}`}>
-              <StreamAudio stream={entry.mediaStream} kind="media" />
-              {entry.screenStream && entry.screenStream.getAudioTracks().length > 0 && (
-                <StreamAudio stream={entry.screenStream} kind="screen" />
-              )}
-            </React.Fragment>
-          ))}
+          {/* Remote WebRTC Audio Players with per-user mute & volume */}
+          {Object.values(webrtc.peerEntries).map((entry) => {
+            const pref = webrtc.peerAudioPrefs[entry.peerId];
+            return (
+              <React.Fragment key={`audio-${entry.peerId}`}>
+                <StreamAudio
+                  stream={entry.mediaStream}
+                  kind="media"
+                  muted={Boolean(pref?.muted)}
+                  volume={pref?.volume ?? 1}
+                />
+                {entry.screenStream && entry.screenStream.getAudioTracks().length > 0 && (
+                  <StreamAudio
+                    stream={entry.screenStream}
+                    kind="screen"
+                    muted={Boolean(pref?.muted)}
+                    volume={pref?.volume ?? 1}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
 
-          <div className={`flex-1 overflow-y-auto p-3 sm:p-4 flex flex-col gap-4 ${participants.length <= 1 && !activeScreenShare ? 'justify-center' : ''}`}>
+          <div
+            className={`flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 flex flex-col gap-3 ${
+              totalStageTiles <= 1 ? 'justify-center' : ''
+            }`}
+          >
             {audioBlocked && (
               <button
                 type="button"
@@ -694,64 +817,86 @@ export function ActiveRoomView() {
                 className="self-center px-4 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-lg animate-pulse"
               >
                 <Volume2 className="w-4 h-4" />
-                <span>Tap to enable audio</span>
+                <span>{t('room.tapEnableAudio')}</span>
               </button>
             )}
 
-            {/* Prominent Screen Share Spotlight */}
-            {activeScreenShare && (
-              <div
-                ref={spotlightRef}
-                onDoubleClick={() => toggleFullscreen(spotlightRef.current)}
-                className="cf-fs bg-[#13151C] border border-orange-500/40 rounded-2xl overflow-hidden"
-              >
-                <div className="px-4 py-2.5 border-b border-white/8 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-white min-w-0">
-                    <Monitor className="w-4 h-4 text-orange-400 shrink-0" />
-                    <span className="truncate">{activeScreenShare.username} is sharing screen</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="hidden sm:inline text-[11px] text-zinc-400">
-                      {activeScreenShare.hasAudio ? 'Screen + Audio Track' : 'Video Only (no audio shared)'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => toggleFullscreen(spotlightRef.current)}
-                      aria-label={fullscreenEl ? 'Exit fullscreen' : 'Fullscreen'}
-                      title={fullscreenEl ? 'Exit fullscreen' : 'Fullscreen'}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs text-white inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {fullscreenEl && fullscreenEl === spotlightRef.current ? (
-                        <Minimize2 className="w-3.5 h-3.5" />
-                      ) : (
-                        <Maximize2 className="w-3.5 h-3.5" />
-                      )}
-                      <span className="hidden sm:inline">
-                        {fullscreenEl && fullscreenEl === spotlightRef.current ? 'Exit' : 'Fullscreen'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-                <div className="cf-fs-media bg-black aspect-video w-full">
-                  <StreamVideo
-                    stream={activeScreenShare.stream}
-                    muted={true}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Participant Video / Voice Grid */}
+            {/* Unified Participant + Virtual Screen Share Grid */}
             <div
               className={`grid gap-3 w-full ${
-                participants.length <= 1
+                totalStageTiles <= 1
                   ? 'grid-cols-1 max-w-xl mx-auto'
-                  : participants.length <= 4
+                  : totalStageTiles <= 4
                     ? 'grid-cols-1 sm:grid-cols-2'
-                    : 'grid-cols-2 sm:grid-cols-3'
+                    : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
               }`}
             >
+              {/* Virtual Screen-Share Participant Cards */}
+              {screenTiles.map((tile) => {
+                const tileTitle = t('room.screenTileTitle', { name: tile.username });
+                return (
+                  <div
+                    key={tile.key}
+                    data-screen-tile={tile.ownerUid}
+                    onDoubleClick={(e) => toggleFullscreen(e.currentTarget)}
+                    className="cf-fs group relative rounded-2xl overflow-hidden bg-black border border-orange-500/45 aspect-video flex flex-col justify-center"
+                  >
+                    {/* Top Screen Header */}
+                    <div className="absolute inset-x-0 top-0 z-10 px-3 py-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Monitor className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                        <span className="text-xs font-semibold text-white truncate">{tileTitle}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFullscreen(e.currentTarget.closest('.cf-fs'));
+                        }}
+                        aria-label={fullscreenEl ? t('room.exitFullscreen') : `${t('room.fullscreen')} ${tileTitle}`}
+                        title={fullscreenEl ? t('room.exitFullscreen') : t('room.fullscreen')}
+                        className="min-h-8 min-w-8 px-2.5 py-1 rounded-lg bg-black/70 hover:bg-black/90 border border-white/15 text-[11px] font-medium text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        {fullscreenEl ? (
+                          <>
+                            <Minimize2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">{t('room.exitFullscreen')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">{t('room.fullscreen')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="cf-fs-media w-full h-full flex items-center justify-center bg-black">
+                      {tile.stream ? (
+                        <StreamVideo
+                          stream={tile.stream}
+                          muted={true}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center gap-2 text-center p-4">
+                          <Monitor className="w-8 h-8 text-orange-400 animate-pulse" />
+                          <p className="text-xs font-medium text-zinc-300">{t('room.screenConnecting')}</p>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-orange-200 truncate">{tileTitle}</span>
+                      <span className="text-[10px] text-zinc-300 shrink-0">
+                        {tile.hasAudio ? t('room.screenWithAudio') : t('room.screenVideoOnly')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Regular Participant Tiles */}
               {participants.map((p) => {
                 const isSelf = p.uid === user.uid;
                 const peerEntry = webrtc.peerEntries[p.uid];
@@ -759,64 +904,109 @@ export function ActiveRoomView() {
                 const hasLiveVideo = isSelf
                   ? Boolean(webrtc.camEnabled && webrtc.localCamStream)
                   : Boolean(p.camEnabled && peerEntry?.mediaStream && peerEntry.mediaStream.getVideoTracks().length > 0);
+                const isLocallyMuted = !isSelf && Boolean(webrtc.peerAudioPrefs[p.uid]?.muted);
 
                 return (
                   <div
                     key={p.uid}
+                    data-participant-tile={p.uid}
+                    onContextMenu={(e) => {
+                      if (isSelf) return;
+                      e.preventDefault();
+                      openParticipantMenu(p, e.clientX, e.clientY);
+                    }}
+                    onTouchStart={(e) => {
+                      if (isSelf || e.touches.length !== 1) return;
+                      const touch = e.touches[0];
+                      clearLongPress();
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        openParticipantMenu(p, touch.clientX, touch.clientY);
+                      }, 500);
+                    }}
+                    onTouchMove={clearLongPress}
+                    onTouchEnd={clearLongPress}
                     onDoubleClick={(e) => hasLiveVideo && toggleFullscreen(e.currentTarget)}
                     className={`cf-fs group relative rounded-2xl overflow-hidden bg-[#13151C] border aspect-video flex items-center justify-center ${
                       p.speaking ? 'border-emerald-500' : 'border-white/8'
                     }`}
                   >
-                    {hasLiveVideo && (
-                      <button
-                        type="button"
-                        onClick={(e) => toggleFullscreen(e.currentTarget.parentElement)}
-                        aria-label={`Fullscreen ${p.username}`}
-                        title="Fullscreen"
-                        className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-black/55 text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    {/* Top-right Controls (Fullscreen + 3-dots Context Menu) */}
+                    <div className="absolute top-2 right-2 z-10 flex items-center gap-1.5">
+                      {hasLiveVideo && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFullscreen(e.currentTarget.closest('.cf-fs'));
+                          }}
+                          aria-label={`${t('room.fullscreen')} ${p.username}`}
+                          title={t('room.fullscreen')}
+                          className="min-h-8 min-w-8 p-1.5 rounded-lg bg-black/60 hover:bg-black/85 text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer flex items-center justify-center"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      {!isSelf && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openParticipantMenu(p, rect.left - 180, rect.bottom + 6);
+                          }}
+                          aria-label={t('ctx.openMenu', { name: p.username })}
+                          title={t('ctx.openMenu', { name: p.username })}
+                          className="min-h-8 min-w-8 p-1.5 rounded-lg bg-black/65 hover:bg-black/90 border border-white/10 text-white opacity-100 sm:opacity-75 sm:group-hover:opacity-100 transition-opacity cursor-pointer flex items-center justify-center"
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
                     {hasLiveVideo && videoStream ? (
-                      <StreamVideo
-                        stream={videoStream}
-                        // Sempre sem som: o áudio dos outros já toca no <StreamAudio> acima.
-                        // Antes, com a câmara ligada, a voz tocava duas vezes (vídeo + áudio).
-                        muted={true}
-                        className="w-full h-full object-cover"
-                      />
+                      <div className="cf-fs-media w-full h-full">
+                        <StreamVideo
+                          stream={videoStream}
+                          muted={true}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     ) : (
-                      <div className="flex flex-col items-center gap-2.5 p-4 text-center">
+                      <div className="flex flex-col items-center gap-2 p-4 text-center">
                         <AvatarImg
                           src={p.avatarUrl}
                           alt={`${p.username} avatar`}
-                          className="w-16 h-16 rounded-2xl object-cover border border-white/10"
+                          className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border border-white/10"
                         />
                         <div>
                           <p className="text-sm font-semibold text-white">{p.username}</p>
                           <p className="text-[11px] text-zinc-400">
                             {isSelf
                               ? webrtc.micEnabled
-                                ? 'Voice active'
-                                : 'Muted'
-                              : peerEntry?.connectionState === 'connected'
-                                ? 'Peer connected'
-                                : peerEntry?.connectionState === 'failed'
-                                  ? 'Connection failed'
-                                  : 'Connecting peer...'}
+                                ? t('room.voiceActive')
+                                : t('room.muted')
+                              : isLocallyMuted
+                                ? t('room.locallyMuted')
+                                : peerEntry?.connectionState === 'connected'
+                                  ? t('room.peerConnected')
+                                  : peerEntry?.connectionState === 'failed'
+                                    ? t('room.peerFailed')
+                                    : t('room.peerConnecting')}
                           </p>
                         </div>
                       </div>
                     )}
 
-                    {/* Bottom Name Overlay with Contrast Scrim */}
+                    {/* Bottom Name Overlay */}
                     <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-white truncate">
-                        {p.username} {isSelf ? '(You)' : ''}
+                        {p.username} {isSelf ? t('room.you') : ''}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {isLocallyMuted && (
+                          <VolumeX className="w-3.5 h-3.5 text-rose-400" aria-label={t('room.locallyMuted')} />
+                        )}
                         {p.micMuted ? (
                           <MicOff className="w-3.5 h-3.5 text-rose-400" />
                         ) : (
@@ -830,52 +1020,74 @@ export function ActiveRoomView() {
             </div>
           </div>
 
-          {/* Bottom Media Control Dock */}
-          <div className="bg-[#13151C] border-t border-white/8 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 shrink-0">
+          {/* Desktop-only Screen Share Hint when unsupported on Mobile/Android WebView */}
+          {!supportsScreenShare && activeRoom.allowScreenShare && !dismissDesktopShareHint && (
+            <div className="bg-[#13151C]/90 border-t border-white/8 px-3 py-1.5 flex items-center justify-center gap-2 text-[11px] text-zinc-400 shrink-0">
+              <Monitor className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span>{t('room.shareDesktopOnly')}</span>
+              <button
+                type="button"
+                onClick={() => setDismissDesktopShareHint(true)}
+                aria-label={t('common.close')}
+                className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Bottom Media Control Dock (always reachable above mobile safe area) */}
+          <div className="bg-[#13151C] border-t border-white/8 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => webrtc.toggleMic()}
-              aria-label={webrtc.micEnabled ? 'Mute microphone' : 'Enable microphone'}
-              className={`px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              aria-label={webrtc.micEnabled ? t('room.micOn') : t('room.micOff')}
+              className={`min-h-11 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                 webrtc.micEnabled
                   ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
                   : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
               }`}
             >
               {webrtc.micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-rose-400" />}
-              <span className="hidden min-[380px]:inline">{webrtc.micEnabled ? 'Mic On' : 'Mic Off'}</span>
+              <span className="hidden min-[380px]:inline">
+                {webrtc.micEnabled ? t('room.micOn') : t('room.micOff')}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => webrtc.toggleCam()}
-              aria-label={webrtc.camEnabled ? 'Turn camera off' : 'Turn camera on'}
-              className={`px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              aria-label={webrtc.camEnabled ? t('room.camOn') : t('room.camOff')}
+              className={`min-h-11 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                 webrtc.camEnabled
                   ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
                   : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
               }`}
             >
               {webrtc.camEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4 text-zinc-400" />}
-              <span className="hidden min-[380px]:inline">{webrtc.camEnabled ? 'Cam On' : 'Cam Off'}</span>
+              <span className="hidden min-[380px]:inline">
+                {webrtc.camEnabled ? t('room.camOn') : t('room.camOff')}
+              </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => webrtc.toggleScreenShare()}
-              // Telemóveis não permitem partilhar o ecrã a partir do navegador
-              disabled={(!activeRoom.allowScreenShare || !navigator.mediaDevices?.getDisplayMedia) && !webrtc.screenSharing}
-              title={!navigator.mediaDevices?.getDisplayMedia ? 'Screen sharing is not available on this device' : undefined}
-              aria-label={webrtc.screenSharing ? 'Stop screen sharing' : 'Share screen'}
-              className={`px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
-                webrtc.screenSharing
-                  ? 'callfoxy-gradient text-white'
-                  : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
-              }`}
-            >
-              {webrtc.screenSharing ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-              <span className="hidden min-[380px]:inline">{webrtc.screenSharing ? 'Stop Share' : 'Share Screen'}</span>
-            </button>
+            {(supportsScreenShare || webrtc.screenSharing) && (
+              <button
+                type="button"
+                onClick={() => webrtc.toggleScreenShare()}
+                disabled={!activeRoom.allowScreenShare && !webrtc.screenSharing}
+                aria-label={webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
+                className={`min-h-11 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                  webrtc.screenSharing
+                    ? 'callfoxy-gradient text-white'
+                    : 'bg-[#1A1D26] border border-white/10 text-zinc-200 hover:bg-[#232734]'
+                }`}
+              >
+                {webrtc.screenSharing ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+                <span className="hidden min-[380px]:inline">
+                  {webrtc.screenSharing ? t('room.stopShare') : t('room.shareScreen')}
+                </span>
+              </button>
+            )}
           </div>
         </section>
 
@@ -892,36 +1104,36 @@ export function ActiveRoomView() {
               role="tab"
               aria-selected={rightTab === 'chat'}
               onClick={() => setRightTab('chat')}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`min-h-9 py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 rightTab === 'chat' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>Chat</span>
+              <span>{t('room.tabChat')}</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={rightTab === 'soundboard'}
               onClick={() => setRightTab('soundboard')}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`min-h-9 py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 rightTab === 'soundboard' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Music2 className="w-3.5 h-3.5" />
-              <span>Soundboard</span>
+              <span>{t('room.tabSoundboard')}</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={rightTab === 'effects'}
               onClick={() => setRightTab('effects')}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`min-h-9 py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 rightTab === 'effects' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Sliders className="w-3.5 h-3.5" />
-              <span>Effects</span>
+              <span>{t('room.tabEffects')}</span>
             </button>
           </div>
 
@@ -931,7 +1143,7 @@ export function ActiveRoomView() {
                 <div className="flex-1 overflow-y-auto p-4 space-y-3">
                   {messages.length === 0 ? (
                     <p className="text-xs text-zinc-500 text-center py-8">
-                      No messages yet. Start the conversation below.
+                      {t('room.noMessages')}
                     </p>
                   ) : (
                     messages.map((m) =>
@@ -971,14 +1183,14 @@ export function ActiveRoomView() {
 
                 {/* Emoji Bar & Message Form */}
                 <div className="border-t border-white/8 p-3 space-y-2 bg-[#0F1117]">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
                     {EMOJI_SHORTCUTS.map((emoji) => (
                       <button
                         key={emoji}
                         type="button"
                         onClick={() => setChatText((prev) => prev + emoji)}
                         aria-label={`Insert ${emoji}`}
-                        className="px-2 py-1 rounded-md bg-[#1A1D26] hover:bg-[#232734] text-xs cursor-pointer"
+                        className="px-2 py-1 rounded-md bg-[#1A1D26] hover:bg-[#232734] text-xs cursor-pointer shrink-0"
                       >
                         {emoji}
                       </button>
@@ -990,14 +1202,14 @@ export function ActiveRoomView() {
                       aria-label="Room chat message"
                       value={chatText}
                       onChange={(e) => setChatText(e.target.value)}
-                      placeholder={`Message #${activeRoom.name}`}
+                      placeholder={t('room.messagePlaceholder', { name: activeRoom.name })}
                       maxLength={1000}
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
+                      className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
                     />
                     <button
                       type="submit"
-                      aria-label="Send chat message"
-                      className="p-2.5 rounded-xl callfoxy-gradient text-white cursor-pointer hover:opacity-95"
+                      aria-label={t('social.send')}
+                      className="p-2.5 rounded-xl callfoxy-gradient text-white cursor-pointer hover:opacity-95 shrink-0"
                     >
                       <Send className="w-4 h-4" />
                     </button>
@@ -1028,6 +1240,51 @@ export function ActiveRoomView() {
         </aside>
       </div>
 
+      {/* Participant Discord-Style Context Menu */}
+      {contextMenu && contextMenuFriendInfo && (
+        <ParticipantContextMenu
+          participant={contextMenu.participant}
+          position={{ x: contextMenu.x, y: contextMenu.y }}
+          onClose={() => setContextMenu(null)}
+          localMuted={Boolean(contextMenuPeerPref?.muted)}
+          localVolume={contextMenuPeerPref?.volume ?? 1}
+          onToggleLocalMute={() => {
+            const p = contextMenu.participant;
+            const willMute = !webrtc.peerAudioPrefs[p.uid]?.muted;
+            webrtc.togglePeerLocalMute(p.uid);
+            pushToast(
+              'info',
+              willMute
+                ? t('toast.userMutedLocal', { name: p.username })
+                : t('toast.userUnmutedLocal', { name: p.username })
+            );
+          }}
+          onVolumeChange={(vol) => webrtc.setPeerAudioVolume(contextMenu.participant.uid, vol)}
+          soundboardMuted={Boolean(mutedSoundboardUids[contextMenu.participant.uid])}
+          onToggleSoundboardMute={() =>
+            toggleMuteUserSoundboard(contextMenu.participant.uid, contextMenu.participant.username)
+          }
+          friendStatus={contextMenuFriendInfo.status}
+          onAddFriend={() => sendFriendRequest(contextMenu.participant.uid, contextMenu.participant.username)}
+          onAcceptFriend={() => {
+            if (contextMenuFriendInfo.incomingRequestId) {
+              respondFriendRequest(contextMenuFriendInfo.incomingRequestId, 'accept');
+            }
+          }}
+          onSendDm={() => openDmWithUser(contextMenu.participant.uid, { navigate: true })}
+          onOpenGroupModal={() => setGroupInviteTarget(contextMenu.participant)}
+        />
+      )}
+
+      {/* Group Invite / Create Modal */}
+      <GroupInviteModal
+        target={groupInviteTarget}
+        groups={groups}
+        onInviteToGroup={inviteUserToGroup}
+        onCreateGroupWithTarget={(name, targetUid) => createPrivateGroup(name, [targetUid])}
+        onClose={() => setGroupInviteTarget(null)}
+      />
+
       {/* Invite Modal */}
       {inviteOpen && (
         <div
@@ -1039,12 +1296,12 @@ export function ActiveRoomView() {
           <div className="w-full max-w-md bg-[#13151C] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 id="room-invite-title" className="font-display text-lg font-semibold text-white">
-                Room Invitations
+                {t('room.invitationsTitle')}
               </h2>
               <button
                 type="button"
                 onClick={() => setInviteOpen(false)}
-                aria-label="Close invite dialog"
+                aria-label={t('common.close')}
                 className="text-zinc-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1053,38 +1310,38 @@ export function ActiveRoomView() {
 
             {activeRoomInviteCode ? (
               <div className="p-3.5 rounded-xl bg-[#0B0C10] border border-white/10 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[11px] text-zinc-400">Primary Invitation Code</p>
-                  <p className="font-mono text-base font-bold text-orange-300 tracking-wider">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-zinc-400">{t('room.primaryInviteCode')}</p>
+                  <p className="font-mono text-base font-bold text-orange-300 tracking-wider truncate">
                     {activeRoomInviteCode}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => copyInviteCode(activeRoomInviteCode)}
-                  className="px-3 py-1.5 rounded-lg bg-[#1A1D26] hover:bg-[#232734] text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[#1A1D26] hover:bg-[#232734] text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                  <span>{copiedCode ? t('common.copied') : t('common.copy')}</span>
                 </button>
               </div>
             ) : (
               <p className="text-xs text-zinc-400">
-                Share the room name ({activeRoom.name}) in Browse Rooms so friends can join.
+                {t('room.shareRoomHint', { name: activeRoom.name })}
               </p>
             )}
 
             {isHost && (
               <div className="space-y-3 pt-2 border-t border-white/8">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-300">Managed Invites</span>
+                  <span className="text-xs font-semibold text-zinc-300">{t('room.managedInvites')}</span>
                   <button
                     type="button"
                     onClick={handleGenerateInvite}
                     className="px-2.5 py-1 rounded-lg callfoxy-gradient text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
-                    Generate Code
+                    {t('room.generateCode')}
                   </button>
                 </div>
 
@@ -1099,7 +1356,7 @@ export function ActiveRoomView() {
                         <button
                           type="button"
                           onClick={() => copyInviteCode(inv.code)}
-                          aria-label={`Copy invite ${inv.code}`}
+                          aria-label={`${t('common.copy')} ${inv.code}`}
                           className="p-1 text-zinc-400 hover:text-white cursor-pointer"
                         >
                           <Copy className="w-3.5 h-3.5" />
@@ -1107,7 +1364,7 @@ export function ActiveRoomView() {
                         <button
                           type="button"
                           onClick={() => handleRevokeInvite(inv.id)}
-                          aria-label={`Revoke invite ${inv.code}`}
+                          aria-label={`${t('common.delete')} ${inv.code}`}
                           className="p-1 text-zinc-400 hover:text-rose-400 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1130,15 +1387,15 @@ export function ActiveRoomView() {
           aria-labelledby="host-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
         >
-          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#13151C] border border-white/10 rounded-2xl p-6 space-y-6 shadow-2xl">
+          <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#13151C] border border-white/10 rounded-2xl p-6 space-y-6 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 id="host-modal-title" className="font-display text-lg font-semibold text-white">
-                Host Room Settings & Moderation
+                {t('room.hostSettingsTitle')}
               </h2>
               <button
                 type="button"
                 onClick={() => setHostModalOpen(false)}
-                aria-label="Close host settings"
+                aria-label={t('common.close')}
                 className="text-zinc-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1148,7 +1405,7 @@ export function ActiveRoomView() {
             <form onSubmit={handleSaveHostSettings} className="space-y-4">
               <div className="space-y-1">
                 <label htmlFor="host-room-name" className="block text-xs font-medium text-zinc-300">
-                  Room Name
+                  {t('create.nameLabel')}
                 </label>
                 <input
                   id="host-room-name"
@@ -1163,7 +1420,7 @@ export function ActiveRoomView() {
 
               <div className="space-y-1">
                 <label htmlFor="host-room-desc" className="block text-xs font-medium text-zinc-300">
-                  Description
+                  {t('create.descLabel')}
                 </label>
                 <input
                   id="host-room-desc"
@@ -1178,7 +1435,7 @@ export function ActiveRoomView() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="host-vis" className="block text-xs font-medium text-zinc-300">
-                    Visibility
+                    {t('create.visibility')}
                   </label>
                   <select
                     id="host-vis"
@@ -1186,14 +1443,14 @@ export function ActiveRoomView() {
                     onChange={(e) => setEditPublic(e.target.value === 'public')}
                     className="w-full px-3 py-2 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white"
                   >
-                    <option value="public">Public</option>
-                    <option value="private">Private</option>
+                    <option value="public">{t('common.public')}</option>
+                    <option value="private">{t('common.private')}</option>
                   </select>
                 </div>
 
                 <div className="space-y-1">
                   <label htmlFor="host-cap" className="block text-xs font-medium text-zinc-300">
-                    Max Participants
+                    Max (2–12)
                   </label>
                   <input
                     id="host-cap"
@@ -1210,20 +1467,20 @@ export function ActiveRoomView() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="host-pass" className="block text-xs font-medium text-zinc-300">
-                    Set New Passcode
+                    {t('room.setNewPasscode')}
                   </label>
                   <input
                     id="host-pass"
                     type="password"
                     value={editPasscode}
                     onChange={(e) => setEditPasscode(e.target.value)}
-                    placeholder="Optional"
+                    placeholder={t('common.optional')}
                     className="w-full px-3 py-2 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white"
                   />
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="host-theme" className="block text-xs font-medium text-zinc-300">
-                    Appearance Theme
+                    {t('room.appearanceTheme')}
                   </label>
                   <select
                     id="host-theme"
@@ -1245,13 +1502,13 @@ export function ActiveRoomView() {
                   onClick={handleClearPasscode}
                   className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
                 >
-                  Remove existing passcode
+                  {t('room.removePasscode')}
                 </button>
               )}
 
               <div className="space-y-2 pt-2">
                 <label className="flex items-center justify-between text-xs text-zinc-200 cursor-pointer">
-                  <span>Allow screen sharing</span>
+                  <span>{t('room.allowScreenLabel')}</span>
                   <input
                     type="checkbox"
                     checked={editAllowScreen}
@@ -1260,7 +1517,7 @@ export function ActiveRoomView() {
                   />
                 </label>
                 <label className="flex items-center justify-between text-xs text-zinc-200 cursor-pointer">
-                  <span>Allow room soundboard</span>
+                  <span>{t('room.allowSoundLabel')}</span>
                   <input
                     type="checkbox"
                     checked={editAllowSound}
@@ -1276,22 +1533,24 @@ export function ActiveRoomView() {
                   onClick={() => setConfirmDeleteRoom(true)}
                   className="px-3.5 py-2 rounded-xl bg-rose-600/20 border border-rose-500/30 text-rose-300 text-xs font-semibold cursor-pointer"
                 >
-                  Delete Room
+                  {t('room.deleteRoom')}
                 </button>
                 <button
                   type="submit"
                   className="px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold cursor-pointer"
                 >
-                  Save Changes
+                  {t('room.saveChanges')}
                 </button>
               </div>
             </form>
 
             {/* Banned Users Management */}
             <div className="pt-4 border-t border-white/8 space-y-2">
-              <h3 className="text-xs font-semibold text-zinc-300">Banned Users ({bans.length})</h3>
+              <h3 className="text-xs font-semibold text-zinc-300">
+                {t('room.bannedUsers', { count: bans.length })}
+              </h3>
               {bans.length === 0 ? (
-                <p className="text-xs text-zinc-500">No banned users in this room.</p>
+                <p className="text-xs text-zinc-500">{t('room.noBans')}</p>
               ) : (
                 <div className="space-y-2">
                   {bans.map((b) => (
@@ -1308,7 +1567,7 @@ export function ActiveRoomView() {
                         onClick={() => handleUnban(b.uid)}
                         className="px-2.5 py-1 rounded-lg bg-[#1A1D26] hover:bg-[#232734] text-xs text-emerald-300 cursor-pointer"
                       >
-                        Unban
+                        {t('room.unban')}
                       </button>
                     </div>
                   ))}
@@ -1321,9 +1580,9 @@ export function ActiveRoomView() {
 
       <ConfirmDialog
         open={Boolean(banTarget)}
-        title={`Ban ${banTarget?.username || 'Participant'}?`}
-        description="They will be removed immediately and blocked from rejoining this room until unbanned by you."
-        confirmLabel="Ban Participant"
+        title={t('room.banTitle', { name: banTarget?.username || '' })}
+        description={t('room.banDesc')}
+        confirmLabel={t('room.banConfirm')}
         destructive
         onConfirm={handleConfirmBan}
         onCancel={() => setBanTarget(null)}
@@ -1331,9 +1590,9 @@ export function ActiveRoomView() {
 
       <ConfirmDialog
         open={confirmDeleteRoom}
-        title="Delete Room?"
-        description="This will close the room for all participants and permanently remove its chat history and invitations."
-        confirmLabel="Delete Room"
+        title={t('room.deleteRoomTitle')}
+        description={t('room.deleteRoomDesc')}
+        confirmLabel={t('room.deleteRoom')}
         destructive
         onConfirm={handleDeleteRoom}
         onCancel={() => setConfirmDeleteRoom(false)}

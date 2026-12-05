@@ -1,7 +1,53 @@
 import crypto from 'node:crypto';
-import type { RoomSummary, RoomParticipantState, ChatMessage, RoomBanRecord, RoomInvitationRecord, SoundboardClip } from '../src/types/callfoxy.ts';
-import type { RoomTheme, SoundCategory } from '../src/utils/validation.ts';
+import type {
+  RoomSummary,
+  RoomParticipantState,
+  ChatMessage,
+  RoomBanRecord,
+  RoomInvitationRecord,
+  SoundboardClip,
+  FriendRequestRecord,
+  DirectMessageRecord,
+  GroupMessageRecord,
+} from '../src/types/callfoxy.ts';
+import type { LanguageCode, RoomTheme, SoundCategory, UserStatus } from '../src/utils/validation.ts';
 import { validateRoomInput, validateChatMessage, sanitizePlainText, BLUEPRINT_CONSTRAINTS } from '../src/utils/validation.ts';
+
+export interface StoredProfile {
+  uid: string;
+  username: string;
+  emailLower?: string;
+  avatarUrl: string;
+  bio: string;
+  status: UserStatus;
+  isGuest: boolean;
+  soundboardMuted: boolean;
+  soundboardVolume: number;
+  preferredLanguage?: LanguageCode;
+  preferredAudioInput?: string;
+  preferredVideoInput?: string;
+}
+
+export interface StoredDmThread {
+  id: string;
+  participantIds: [string, string];
+  messages: DirectMessageRecord[];
+  unreadBy: Record<string, number>;
+  updatedAt: string;
+}
+
+export interface StoredGroupChat {
+  id: string;
+  name: string;
+  ownerId: string;
+  memberIds: string[];
+  activeRoomId?: string | null;
+  activeInviteCode?: string | null;
+  messages: GroupMessageRecord[];
+  unreadBy: Record<string, number>;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface StoredRoom extends RoomSummary {
   passcodeHash: string | null;
@@ -15,16 +61,12 @@ export interface StoredRoom extends RoomSummary {
 export interface StoreState {
   rooms: Record<string, StoredRoom>;
   sounds: Record<string, SoundboardClip>;
-  profiles: Record<string, {
-    uid: string;
-    username: string;
-    avatarUrl: string;
-    bio: string;
-    status: 'online' | 'away' | 'busy' | 'in-call';
-    isGuest: boolean;
-    soundboardMuted: boolean;
-    soundboardVolume: number;
-  }>;
+  profiles: Record<string, StoredProfile>;
+  usernames?: Record<string, string>;
+  friendRequests?: Record<string, FriendRequestRecord>;
+  friends?: Record<string, string[]>;
+  dmThreads?: Record<string, StoredDmThread>;
+  groups?: Record<string, StoredGroupChat>;
 }
 
 export function hashPasscode(passcode: string): string {
@@ -110,6 +152,11 @@ export function createInitialStoreState(): StoreState {
     },
     sounds: {},
     profiles: {},
+    usernames: {},
+    friendRequests: {},
+    friends: {},
+    dmThreads: {},
+    groups: {},
   };
 }
 

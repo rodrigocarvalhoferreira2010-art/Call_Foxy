@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { useLanguage } from '../hooks/useLanguage';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const { t } = useLanguage();
   if (!open) return null;
 
   return (
@@ -36,7 +38,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            aria-label="Close confirmation dialog"
+            aria-label={t('common.close')}
             className="text-zinc-400 hover:text-white p-1 rounded-lg cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -49,7 +51,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             className="px-4 py-2 rounded-xl text-sm font-medium text-zinc-300 bg-[#1A1D26] hover:bg-[#232734] transition-colors cursor-pointer whitespace-nowrap"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"

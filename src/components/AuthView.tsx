@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Mail, UserCheck } from 'lucide-react';
+import { ArrowRight, Globe, KeyRound, Mail, UserCheck } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
+import { isStandaloneOrMobileWebView } from '../firebase';
+import { PWAInstallButton } from './PWAInstallButton';
+import type { LanguageCode } from '../utils/validation';
 
 export function AuthView() {
   const { enterAsGuest, loginWithGoogle, loginWithEmail, registerWithEmail } = useCallFoxy();
+  const { language, languages, setLanguage, t } = useLanguage();
   const [mode, setMode] = useState<'guest' | 'google' | 'email'>('guest');
   const [emailAction, setEmailAction] = useState<'signin' | 'register'>('signin');
   const [guestName, setGuestName] = useState('');
@@ -17,7 +22,7 @@ export function AuthView() {
     e.preventDefault();
     setError('');
     if (guestName.trim().length < 2) {
-      setError('Enter a temporary username (at least 2 characters).');
+      setError(t('auth.guestMinLen'));
       return;
     }
     setSubmitting(true);
@@ -38,7 +43,15 @@ export function AuthView() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
       if (msg.includes('popup-closed-by-user')) {
-        setError('Sign-in popup was closed before completing.');
+        setError(t('auth.googlePopupClosed'));
+      } else if (msg === 'GOOGLE_POPUP_BLOCKED' || msg.includes('popup-blocked')) {
+        setError(t('auth.googlePopupBlocked'));
+      } else if (
+        msg === 'GOOGLE_REDIRECT_FAILED' ||
+        msg.includes('operation-not-supported') ||
+        msg.includes('unauthorized-domain')
+      ) {
+        setError(t('auth.googleRedirectFailed'));
       } else {
         setError(msg);
       }
@@ -56,7 +69,7 @@ export function AuthView() {
         await loginWithEmail(email.trim(), password);
       } else {
         if (regUsername.trim().length < 2) {
-          setError('Username must be at least 2 characters.');
+          setError(t('auth.guestMinLen'));
           setSubmitting(false);
           return;
         }
@@ -65,9 +78,7 @@ export function AuthView() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.';
       if (msg.includes('operation-not-allowed')) {
-        setError(
-          'Email/Password sign-in is not yet enabled in the Firebase Console. Use Google Sign-In or Guest Access, or enable Email/Password under Firebase Console > Authentication > Sign-in method.'
-        );
+        setError(t('auth.emailDisabled'));
       } else {
         setError(msg);
       }
@@ -77,8 +88,8 @@ export function AuthView() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B0C10] text-[#F4F5F7] flex flex-col">
-      <header className="max-w-[1440px] w-full mx-auto px-6 py-5 flex items-center justify-between gap-8">
+    <div className="min-h-dvh bg-[#0B0C10] text-[#F4F5F7] flex flex-col">
+      <header className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
           <img
             src="/src/assets/images/callfoxy_brand_emblem_1796410113687.jpg"
@@ -88,14 +99,31 @@ export function AuthView() {
           />
           <span className="font-display text-xl font-bold tracking-tight text-white">CallFoxy</span>
         </div>
-        <span className="text-xs text-zinc-400 hidden sm:inline">
-          Voice, Video, Screen Sharing & Soundboard Rooms
-        </span>
+
+        <div className="flex items-center gap-2.5 sm:gap-4">
+          <span className="text-xs text-zinc-400 hidden md:inline">{t('auth.tagline')}</span>
+          <PWAInstallButton />
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#13151C] border border-white/8">
+            <Globe className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <select
+              aria-label={t('nav.language')}
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+              className="bg-transparent text-xs font-semibold text-zinc-200 focus:outline-none cursor-pointer"
+            >
+              {languages.map((lang) => (
+                <option key={lang.code} value={lang.code} className="bg-[#13151C] text-white">
+                  {lang.shortLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 pb-12 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pb-10 pt-2 sm:pt-4 grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
         {/* Left Visual Hero */}
-        <section className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-white/8 bg-[#13151C] min-h-[380px] flex flex-col justify-end">
+        <section className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-white/8 bg-[#13151C] min-h-[300px] sm:min-h-[380px] flex flex-col justify-end">
           <img
             src="/src/assets/images/hero_studio_backdrop_1796410114431.jpg"
             alt="CallFoxy dark acoustic communication studio"
@@ -103,70 +131,67 @@ export function AuthView() {
             className="absolute inset-0 w-full h-full object-cover opacity-75"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0B0C10] via-[#0B0C10]/65 to-[#0B0C10]/20" />
-          <div className="relative z-10 p-8 sm:p-10 space-y-4 max-w-2xl">
-            <p className="text-xs font-medium tracking-wide text-orange-300">
-              Real-Time WebRTC Communication
-            </p>
-            <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white text-balance leading-[1.1]">
-              Drop into <span className="callfoxy-gradient-text">crisp voice & video rooms</span> in seconds.
+          <div className="relative z-10 p-6 sm:p-10 space-y-3 sm:space-y-4 max-w-2xl">
+            <p className="text-xs font-medium tracking-wide text-orange-300">{t('auth.badge')}</p>
+            <h1 className="font-display text-2xl sm:text-5xl font-bold tracking-tight text-white text-balance leading-[1.1]">
+              {t('auth.heroTitleStart')}{' '}
+              <span className="callfoxy-gradient-text">{t('auth.heroTitleHighlight')}</span>{' '}
+              {t('auth.heroTitleEnd')}
             </h1>
-            <p className="text-base text-zinc-300 leading-relaxed max-w-xl">
-              Launch public hangouts or invite-only spaces with peer-to-peer audio, HD camera streams, screen sharing, real-time chat, host moderation, and a shared soundboard.
+            <p className="text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
+              {t('auth.heroDesc')}
             </p>
             <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
-              <span>Mesh WebRTC Calls</span>
+              <span>{t('auth.featWebrtc')}</span>
               <span aria-hidden="true">·</span>
-              <span>Voice & Video Effects</span>
+              <span>{t('auth.featEffects')}</span>
               <span aria-hidden="true">·</span>
-              <span>Server-Enforced Host Moderation</span>
+              <span>{t('auth.featMod')}</span>
             </div>
           </div>
         </section>
 
         {/* Right Entry Card */}
-        <section className="lg:col-span-5 bg-[#13151C] border border-white/8 rounded-2xl p-6 sm:p-8 flex flex-col justify-center">
+        <section className="lg:col-span-5 bg-[#13151C] border border-white/8 rounded-2xl p-5 sm:p-8 flex flex-col justify-center">
           <div className="space-y-6">
             <div>
-              <h2 className="font-display text-2xl font-bold text-white">Enter CallFoxy</h2>
-              <p className="text-sm text-zinc-400 mt-1">
-                Join immediately as a guest or sign in to keep a permanent profile.
-              </p>
+              <h2 className="font-display text-2xl font-bold text-white">{t('auth.enterTitle')}</h2>
+              <p className="text-sm text-zinc-400 mt-1">{t('auth.enterDesc')}</p>
             </div>
 
-            {/* Segmented Mode Selector */}
             <div role="tablist" aria-label="Authentication methods" className="grid grid-cols-3 gap-1 p-1 bg-[#0B0C10] rounded-xl border border-white/8">
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'guest'}
                 onClick={() => { setMode('guest'); setError(''); }}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-10 py-2 px-2 sm:px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'guest' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                Guest Access
+                {t('auth.tabGuest')}
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'google'}
                 onClick={() => { setMode('google'); setError(''); }}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-10 py-2 px-2 sm:px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'google' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                Google Sign-In
+                {t('auth.tabGoogle')}
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'email'}
                 onClick={() => { setMode('email'); setError(''); }}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-10 py-2 px-2 sm:px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'email' ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                Email
+                {t('auth.tabEmail')}
               </button>
             </div>
 
@@ -180,29 +205,27 @@ export function AuthView() {
               <form onSubmit={handleGuestSubmit} className="space-y-4">
                 <div className="space-y-1.5">
                   <label htmlFor="guest-username" className="block text-xs font-medium text-zinc-300">
-                    Temporary Username
+                    {t('auth.guestUsername')}
                   </label>
                   <input
                     id="guest-username"
                     type="text"
                     value={guestName}
                     onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="e.g. AlexFox"
+                    placeholder={t('auth.guestPlaceholder')}
                     maxLength={32}
                     required
                     className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
                   />
                 </div>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Guest accounts receive a temporary identity badge, can join public or invite-only rooms, and can upgrade to a Google account anytime.
-                </p>
+                <p className="text-xs text-zinc-400 leading-relaxed">{t('auth.guestInfo')}</p>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+                  className="w-full min-h-11 py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>{submitting ? 'Creating guest identity...' : 'Continue as Guest'}</span>
+                  <span>{submitting ? t('auth.guestCreating') : t('auth.guestContinue')}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
@@ -210,26 +233,29 @@ export function AuthView() {
 
             {mode === 'google' && (
               <div className="space-y-4">
-                <p className="text-sm text-zinc-400 leading-relaxed">
-                  Sign in with Google via Firebase Authentication to save your permanent profile, avatar, preferences, and hosted rooms across sessions.
-                </p>
+                <p className="text-sm text-zinc-400 leading-relaxed">{t('auth.googleDesc')}</p>
+                {isStandaloneOrMobileWebView() && (
+                  <p className="text-xs text-orange-200/90 bg-orange-500/10 border border-orange-500/25 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                    {t('auth.googleRedirectNotice')}
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={handleGoogleSignIn}
                   disabled={submitting}
-                  className="w-full py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+                  className="w-full min-h-11 py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>{submitting ? 'Signing in...' : 'Sign in with Google'}</span>
+                  <span>{submitting ? t('auth.googleSigningIn') : t('auth.googleBtn')}</span>
                 </button>
               </div>
             )}
 
             {mode === 'email' && (
               <form onSubmit={handleEmailSubmit} className="space-y-4">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between text-xs gap-2">
                   <span className="text-zinc-400">
-                    {emailAction === 'signin' ? 'Sign in with existing account' : 'Create a new registered account'}
+                    {emailAction === 'signin' ? t('auth.emailSignInTitle') : t('auth.emailRegisterTitle')}
                   </span>
                   <button
                     type="button"
@@ -237,23 +263,23 @@ export function AuthView() {
                       setEmailAction((a) => (a === 'signin' ? 'register' : 'signin'));
                       setError('');
                     }}
-                    className="text-orange-400 hover:text-orange-300 font-medium cursor-pointer"
+                    className="text-orange-400 hover:text-orange-300 font-medium cursor-pointer shrink-0"
                   >
-                    {emailAction === 'signin' ? 'Create account' : 'Have an account?'}
+                    {emailAction === 'signin' ? t('auth.emailSwitchCreate') : t('auth.emailSwitchSignIn')}
                   </button>
                 </div>
 
                 {emailAction === 'register' && (
                   <div className="space-y-1.5">
                     <label htmlFor="reg-username" className="block text-xs font-medium text-zinc-300">
-                      Username
+                      {t('auth.username')}
                     </label>
                     <input
                       id="reg-username"
                       type="text"
                       value={regUsername}
                       onChange={(e) => setRegUsername(e.target.value)}
-                      placeholder="Your display name"
+                      placeholder={t('auth.usernamePlaceholder')}
                       maxLength={32}
                       required
                       className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
@@ -263,7 +289,7 @@ export function AuthView() {
 
                 <div className="space-y-1.5">
                   <label htmlFor="auth-email" className="block text-xs font-medium text-zinc-300">
-                    Email Address
+                    {t('auth.emailAddress')}
                   </label>
                   <input
                     id="auth-email"
@@ -278,14 +304,14 @@ export function AuthView() {
 
                 <div className="space-y-1.5">
                   <label htmlFor="auth-password" className="block text-xs font-medium text-zinc-300">
-                    Password
+                    {t('auth.password')}
                   </label>
                   <input
                     id="auth-password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder={t('auth.passwordPlaceholder')}
                     minLength={6}
                     required
                     className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
@@ -295,15 +321,15 @@ export function AuthView() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+                  className="w-full min-h-11 py-2.5 px-4 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
                 >
                   <Mail className="w-4 h-4" />
                   <span>
                     {submitting
-                      ? 'Submitting...'
+                      ? t('auth.submitting')
                       : emailAction === 'signin'
-                        ? 'Sign In'
-                        : 'Create Account'}
+                        ? t('auth.signIn')
+                        : t('auth.createAccount')}
                   </span>
                 </button>
               </form>

@@ -1,4 +1,4 @@
-import type { RoomTheme, SoundCategory, UserStatus } from '../utils/validation.ts';
+import type { LanguageCode, RoomTheme, SoundCategory, UserStatus } from '../utils/validation.ts';
 
 export type VoiceEffectType = 'original' | 'radio' | 'echo' | 'pitch';
 export type VideoFilterType = 'none' | 'grayscale' | 'warm' | 'cool' | 'blur';
@@ -15,6 +15,77 @@ export interface UserIdentity {
   soundboardVolume: number;
   preferredAudioInput?: string;
   preferredVideoInput?: string;
+  preferredLanguage?: LanguageCode;
+}
+
+export interface PublicUserSummary {
+  uid: string;
+  username: string;
+  avatarUrl: string;
+  bio: string;
+  status: UserStatus;
+  isGuest: boolean;
+  online: boolean;
+  activeRoomId?: string | null;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  fromUid: string;
+  fromUsername: string;
+  fromAvatar: string;
+  toUid: string;
+  toUsername: string;
+  toAvatar: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DirectMessageRecord {
+  id: string;
+  threadId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface DirectThreadSummary {
+  id: string;
+  participantIds: [string, string];
+  otherUser: PublicUserSummary;
+  lastMessage: DirectMessageRecord | null;
+  unreadCount: number;
+  updatedAt: string;
+}
+
+export interface GroupMessageRecord {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  type: 'chat' | 'system' | 'call';
+  content: string;
+  roomId?: string;
+  inviteCode?: string;
+  createdAt: string;
+}
+
+export interface GroupChatSummary {
+  id: string;
+  name: string;
+  ownerId: string;
+  memberIds: string[];
+  members: PublicUserSummary[];
+  activeRoomId?: string | null;
+  activeInviteCode?: string | null;
+  lastMessage: GroupMessageRecord | null;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface RoomSummary {
@@ -101,4 +172,9 @@ export interface PeerStreamEntry {
   connectionState: PeerConnectionStatus;
   mediaStream: MediaStream | null;
   screenStream: MediaStream | null;
+}
+
+export interface PeerAudioPreference {
+  muted: boolean;
+  volume: number;
 }

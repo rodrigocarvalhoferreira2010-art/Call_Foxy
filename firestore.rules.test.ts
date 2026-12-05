@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import {
   BLUEPRINT_CONSTRAINTS,
   isValidId,
+  isValidLanguageCode,
+  normalizeUsernameKey,
   validateChatMessage,
+  validateGroupName,
   validateRoomInput,
   validateUsername,
   validateAvatarUrl,
@@ -30,6 +33,15 @@ test('Dirty Dozen #5-10: host enforcement, ban checks, and sender spoofing guard
   assert.match(rules, /existing\(\)\.status != 'closed'/);
 });
 
+test('Dirty Dozen #11-12: emailLookup list blocked, DM participants enforced, and friend request self-accept blocked', () => {
+  const rules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.match(rules, /match \/emailLookup\/\{emailHash\}[\s\S]*allow list: if false;/);
+  assert.match(rules, /match \/usernames\/\{usernameKey\}[\s\S]*allow list: if false;/);
+  assert.match(rules, /existing\(\)\.toUid == request\.auth\.uid/);
+  assert.match(rules, /isDmParticipant\(threadId\)/);
+  assert.match(rules, /isGroupMember\(groupId\)/);
+});
+
 test('Dirty Dozen #11: ID poisoning & string boundary limits reject oversized payloads', () => {
   assert.equal(isValidId('valid_Room-123'), true);
   assert.equal(isValidId('bad/id'), false);
@@ -42,7 +54,7 @@ test('Dirty Dozen #11: ID poisoning & string boundary limits reject oversized pa
   }
 });
 
-test('Room input validation enforces capacity bounds and safe defaults', () => {
+test('Room, group, language, and username validation enforce strict bounds', () => {
   const badCap = validateRoomInput({
     name: 'Studio',
     isPublic: true,
@@ -64,6 +76,11 @@ test('Room input validation enforces capacity bounds and safe defaults', () => {
     allowSoundboard: true,
   });
   assert.equal(valid.ok, true);
+  assert.equal(validateGroupName('S').ok, false);
+  assert.equal(validateGroupName('Studio Squad').ok, true);
+  assert.equal(isValidLanguageCode('pt-BR'), true);
+  assert.equal(isValidLanguageCode('es'), false);
+  assert.equal(normalizeUsernameKey('  Alex   Fox '), 'alex fox');
 });
 
 test('Avatar URL validation blocks javascript: and data: schemes', () => {

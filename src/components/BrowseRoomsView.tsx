@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { KeyRound, Lock, Plus, RefreshCw, Search, Users, Wifi, WifiOff, X } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
 import type { RoomSummary } from '../types/callfoxy';
 
 export function BrowseRoomsView() {
   const { rooms, loadingRooms, refreshRooms, joinRoom, wsStatus, setActiveSection } = useCallFoxy();
+  const { t } = useLanguage();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'public' | 'protected'>('all');
 
@@ -75,63 +77,65 @@ export function BrowseRoomsView() {
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
-            Browse Rooms
+            {t('browse.title')}
           </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            Discover public rooms or enter a private room using an invitation code.
-          </p>
+          <p className="text-sm text-zinc-400 mt-1">{t('browse.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => setInviteModalOpen(true)}
-            className="px-4 py-2 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            className="min-h-10 px-4 py-2 rounded-xl bg-[#1A1D26] hover:bg-[#232734] border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <KeyRound className="w-3.5 h-3.5 text-orange-400" />
-            <span>Enter Invite Code</span>
+            <span>{t('browse.enterInviteCode')}</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveSection('create')}
-            className="px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold flex items-center gap-2 hover:opacity-95 cursor-pointer whitespace-nowrap"
+            className="min-h-10 px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold flex items-center gap-2 hover:opacity-95 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Room</span>
+            <span>{t('browse.newRoom')}</span>
           </button>
         </div>
       </div>
 
       {/* Search & Filter Toolbar */}
-      <div className="bg-[#13151C] border border-white/8 rounded-2xl p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div className="bg-[#13151C] border border-white/8 rounded-2xl p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 sm:gap-4">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="search"
-            aria-label="Search rooms by name"
+            aria-label={t('browse.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search rooms by name or topic..."
-            className="w-full pl-10 pr-4 py-2 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
+            placeholder={t('browse.searchPlaceholder')}
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div role="group" aria-label="Room visibility filter" className="flex items-center gap-1 p-1 bg-[#0B0C10] rounded-xl border border-white/8">
+        <div className="flex items-center justify-between sm:justify-end gap-2.5">
+          <div
+            role="group"
+            aria-label="Room visibility filter"
+            className="flex items-center gap-1 p-1 bg-[#0B0C10] rounded-xl border border-white/8 overflow-x-auto"
+          >
             {([
-              { id: 'all', label: 'All Listed' },
-              { id: 'public', label: 'Public' },
-              { id: 'protected', label: 'Passcode' },
+              { id: 'all', label: t('browse.filterAll') },
+              { id: 'public', label: t('browse.filterPublic') },
+              { id: 'protected', label: t('browse.filterProtected') },
             ] as const).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-8 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   filter === tab.id ? 'bg-[#1A1D26] text-white' : 'text-zinc-400 hover:text-white'
                 }`}
               >
@@ -144,8 +148,8 @@ export function BrowseRoomsView() {
             type="button"
             onClick={() => refreshRooms()}
             disabled={loadingRooms}
-            aria-label="Refresh rooms list"
-            className="p-2 rounded-xl bg-[#0B0C10] border border-white/10 text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50"
+            aria-label={t('browse.refreshAria')}
+            className="min-h-10 min-w-10 p-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50 flex items-center justify-center shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${loadingRooms ? 'animate-spin' : ''}`} />
           </button>
@@ -160,22 +164,20 @@ export function BrowseRoomsView() {
           ))}
         </div>
       ) : filteredRooms.length === 0 ? (
-        <div className="bg-[#13151C] border border-white/8 rounded-2xl p-10 text-center space-y-3">
-          <p className="text-base font-medium text-white">No matching rooms found</p>
-          <p className="text-sm text-zinc-400">
-            Try clearing your search filter or create a new room to host a call.
-          </p>
+        <div className="bg-[#13151C] border border-white/8 rounded-2xl p-8 sm:p-10 text-center space-y-3">
+          <p className="text-base font-medium text-white">{t('browse.emptyTitle')}</p>
+          <p className="text-sm text-zinc-400">{t('browse.emptyDesc')}</p>
           <button
             type="button"
             onClick={() => setActiveSection('create')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl callfoxy-gradient text-white text-sm font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-10 px-4 py-2 rounded-xl callfoxy-gradient text-white text-sm font-semibold cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Create Room
+            {t('nav.create')}
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {filteredRooms.map((room) => {
             const isFull = room.participantCount >= room.maxParticipants;
             const serverAvailable = wsStatus === 'connected';
@@ -202,7 +204,8 @@ export function BrowseRoomsView() {
                           {room.name}
                         </h2>
                         <p className="text-xs text-zinc-400 mt-0.5">
-                          Host: {room.hostName} · {room.isPublic ? 'Public' : 'Private'}
+                          {t('browse.hostLabel', { name: room.hostName })} ·{' '}
+                          {room.isPublic ? t('common.public') : t('common.private')}
                         </p>
                       </div>
                       {room.hasPasscode && (
@@ -211,7 +214,7 @@ export function BrowseRoomsView() {
                     </div>
 
                     <p className="text-sm text-zinc-300 line-clamp-2 min-h-[2.5rem]">
-                      {room.description || 'Open communication room for voice, video, and chat.'}
+                      {room.description || t('browse.defaultDesc')}
                     </p>
                   </div>
                 </div>
@@ -226,17 +229,17 @@ export function BrowseRoomsView() {
                     {!serverAvailable ? (
                       <span className="inline-flex items-center gap-1 text-amber-400">
                         <WifiOff className="w-3.5 h-3.5" />
-                        <span>Offline</span>
+                        <span>{t('common.offline')}</span>
                       </span>
                     ) : isFull ? (
                       <span className="inline-flex items-center gap-1 text-rose-400">
                         <WifiOff className="w-3.5 h-3.5" />
-                        <span>Full</span>
+                        <span>{t('browse.full')}</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-emerald-400">
                         <Wifi className="w-3.5 h-3.5" />
-                        <span>Available</span>
+                        <span>{t('browse.available')}</span>
                       </span>
                     )}
                   </div>
@@ -245,9 +248,9 @@ export function BrowseRoomsView() {
                     type="button"
                     disabled={isFull || submittingJoin}
                     onClick={() => handleJoinClick(room)}
-                    className="px-4 py-1.5 rounded-xl callfoxy-gradient text-white text-xs font-semibold hover:opacity-95 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                    className="min-h-9 px-4 py-1.5 rounded-xl callfoxy-gradient text-white text-xs font-semibold hover:opacity-95 disabled:opacity-40 cursor-pointer whitespace-nowrap"
                   >
-                    {isFull ? 'Room Full' : 'Join Room'}
+                    {isFull ? t('browse.roomFull') : t('browse.joinRoom')}
                   </button>
                 </div>
               </article>
@@ -270,26 +273,26 @@ export function BrowseRoomsView() {
           >
             <div className="flex items-center justify-between">
               <h2 id="passcode-modal-title" className="font-display text-lg font-semibold text-white">
-                Enter Access Code
+                {t('browse.passcodeTitle')}
               </h2>
               <button
                 type="button"
                 onClick={() => setPasscodeRoom(null)}
-                aria-label="Close passcode modal"
+                aria-label={t('common.close')}
                 className="text-zinc-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-sm text-zinc-400">
-              <span className="text-white font-medium">{passcodeRoom.name}</span> requires an access code verified by the server.
+              {t('browse.passcodeDesc', { name: passcodeRoom.name })}
             </p>
             <input
               type="password"
-              aria-label="Room access code"
+              aria-label={t('browse.passcodePlaceholder')}
               value={passcodeInput}
               onChange={(e) => setPasscodeInput(e.target.value)}
-              placeholder="Enter access code"
+              placeholder={t('browse.passcodePlaceholder')}
               required
               autoFocus
               className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
@@ -300,14 +303,14 @@ export function BrowseRoomsView() {
                 onClick={() => setPasscodeRoom(null)}
                 className="px-4 py-2 rounded-xl bg-[#1A1D26] text-xs font-medium text-zinc-300 cursor-pointer"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submittingJoin}
                 className="px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold cursor-pointer"
               >
-                {submittingJoin ? 'Verifying...' : 'Unlock & Join'}
+                {submittingJoin ? t('browse.verifying') : t('browse.unlockJoin')}
               </button>
             </div>
           </form>
@@ -328,26 +331,24 @@ export function BrowseRoomsView() {
           >
             <div className="flex items-center justify-between">
               <h2 id="invite-modal-title" className="font-display text-lg font-semibold text-white">
-                Join via Invitation Code
+                {t('browse.inviteModalTitle')}
               </h2>
               <button
                 type="button"
                 onClick={() => setInviteModalOpen(false)}
-                aria-label="Close invite modal"
+                aria-label={t('common.close')}
                 className="text-zinc-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-sm text-zinc-400">
-              Enter the 6–16 character invite code shared by a private or public room host.
-            </p>
+            <p className="text-sm text-zinc-400">{t('browse.inviteModalDesc')}</p>
             <input
               type="text"
-              aria-label="Invitation code"
+              aria-label={t('browse.inviteModalTitle')}
               value={inviteInput}
               onChange={(e) => setInviteInput(e.target.value.toUpperCase())}
-              placeholder="e.g. X7K9P2M4"
+              placeholder={t('home.invitePlaceholder')}
               maxLength={16}
               required
               autoFocus
@@ -359,14 +360,14 @@ export function BrowseRoomsView() {
                 onClick={() => setInviteModalOpen(false)}
                 className="px-4 py-2 rounded-xl bg-[#1A1D26] text-xs font-medium text-zinc-300 cursor-pointer"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submittingJoin}
                 className="px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold cursor-pointer"
               >
-                {submittingJoin ? 'Joining...' : 'Join Room'}
+                {submittingJoin ? t('home.inviteJoining') : t('browse.joinRoom')}
               </button>
             </div>
           </form>

@@ -26,9 +26,30 @@ import {
   type StoreState,
 } from './server/roomLogic.ts';
 import {
+  ensureSocialStore,
+  claimUniqueUsername,
+  releaseUsernameClaim,
+  searchUsersForSocial,
+  sendFriendRequestRecord,
+  respondFriendRequestRecord,
+  removeFriendshipRecord,
+  getOrCreateDmThreadRecord,
+  addDmMessageRecord,
+  markDmThreadRead,
+  createPrivateGroupRecord,
+  addGroupMemberRecord,
+  removeGroupMemberRecord,
+  addGroupMessageRecord,
+  markGroupRead,
+  launchGroupCallRecord,
+  buildSocialOverviewForUser,
+  type LivePresenceInfo,
+} from './server/socialLogic.ts';
+import {
   validateUsername,
   validateAvatarUrl,
   sanitizePlainText,
+  isValidLanguageCode,
   BLUEPRINT_CONSTRAINTS,
   ALLOWED_STATUSES,
   ALLOWED_SOUND_CATEGORIES,
@@ -107,6 +128,7 @@ function scheduleSave(state: StoreState): void {
 }
 
 const store: StoreState = loadStore();
+ensureSocialStore(store);
 
 // Live in-memory room participant presence & WebSocket registry
 // roomId -> Map<uid, RoomParticipantState>
@@ -155,6 +177,49 @@ function getLiveCountsMap(): Map<string, number> {
   return counts;
 }
 
+function getLivePresenceMap(): Map<string, LivePresenceInfo> {
+  const map = new Map<string, LivePresenceInfo>();
+  for (const [uid, set] of socketsByUid.entries()) {
+    if (set.size > 0) {
+      let activeRoomId: string | null = null;
+      for (const s of set) {
+        if (s.roomId) {
+          activeRoomId = s.roomId;
+          break;
+        }
+      }
+      map.set(uid, { online: true, activeRoomId });
+    }
+  }
+  return map;
+}
+
+function sendToUserSockets(targetUid: string, event: Record<string, unknown>): void {
+  const set = socketsByUid.get(targetUid);
+  if (!set) return;
+  for (const client of set) {
+    sendJsonToSocket(client.ws, event);
+  }
+}
+
+function notifyFriendsPresence(uid: string): void {
+  ensureSocialStore(store);
+  const friendUids = store.friends?.[uid] || [];
+  if (friendUids.length === 0) return;
+  const presence = getLivePresenceMap().get(uid);
+  const profile = store.profiles[uid];
+  const event = {
+    type: 'social:presence',
+    uid,
+    online: Boolean(presence?.online),
+    activeRoomId: presence?.activeRoomId ?? null,
+    status: presence?.activeRoomId ? 'in-call' : profile?.status || 'online',
+  };
+  for (const friendUid of friendUids) {
+    sendToUserSockets(friendUid, event);
+  }
+}
+
 function getOrCreateProfile(caller: {
   uid: string;
   username: string;
@@ -164,25 +229,53 @@ function getOrCreateProfile(caller: {
 }): UserIdentity {
   const existing = store.profiles[caller.uid];
   if (existing) {
+    if (caller.email && !existing.emailLower) {
+      existing.emailLower = caller.email.trim().toLowerCase();
+      scheduleSave(store);
+    }
     return {
-      ...existing,
+      uid: existing.uid,
+      username: existing.username,
+      avatarUrl: existing.avatarUrl,
+      bio: existing.bio,
+      status: existing.status,
+      isGuest: existing.isGuest,
+      soundboardMuted: existing.soundboardMuted,
+      soundboardVolume: existing.soundboardVolume,
+      preferredLanguage: existing.preferredLanguage,
+      preferredAudioInput: existing.preferredAudioInput,
+      preferredVideoInput: existing.preferredVideoInput,
       email: caller.email,
     };
   }
+  const claimed = claimUniqueUsername(store, caller.uid, caller.username || 'FoxyUser', {
+    autoDisambiguate: true,
+  });
+  const uniqueName = claimed.ok ? claimed.username : `Foxy_${caller.uid.slice(-6)}`;
   const created = {
     uid: caller.uid,
-    username: sanitizePlainText(caller.username, BLUEPRINT_CONSTRAINTS.USERNAME_MAX_LEN) || 'FoxyUser',
+    username: uniqueName,
+    emailLower: caller.email ? caller.email.trim().toLowerCase() : undefined,
     avatarUrl: caller.avatarUrl || '/src/assets/images/avatar_fox_orange_1796410113166.jpg',
     bio: '',
     status: 'online' as const,
     isGuest: caller.isGuest,
     soundboardMuted: false,
     soundboardVolume: 0.8,
+    preferredLanguage: 'en' as const,
   };
   store.profiles[caller.uid] = created;
   scheduleSave(store);
   return {
-    ...created,
+    uid: created.uid,
+    username: created.username,
+    avatarUrl: created.avatarUrl,
+    bio: created.bio,
+    status: created.status,
+    isGuest: created.isGuest,
+    soundboardMuted: created.soundboardMuted,
+    soundboardVolume: created.soundboardVolume,
+    preferredLanguage: created.preferredLanguage,
     email: caller.email,
   };
 }
@@ -351,6 +444,7 @@ function removeClientFromRoom(client: ClientSocket, reason?: string): void {
       uid: client.uid,
       participantCount: roomMap ? roomMap.size : 0,
     });
+    notifyFriendsPresence(client.uid);
   }
 }
 
@@ -395,6 +489,11 @@ async function startServer() {
       return;
     }
     const uid = `guest_${crypto.randomBytes(8).toString('hex')}`;
+    const claim = claimUniqueUsername(store, uid, nameCheck.value, { autoDisambiguate: false });
+    if (!claim.ok) {
+      res.status(claim.status).json({ error: claim.error });
+      return;
+    }
     const avatarUrl =
       typeof req.body?.avatarUrl === 'string' && validateAvatarUrl(req.body.avatarUrl).ok && req.body.avatarUrl.trim()
         ? req.body.avatarUrl.trim()
@@ -402,7 +501,7 @@ async function startServer() {
 
     const profile = getOrCreateProfile({
       uid,
-      username: nameCheck.value,
+      username: claim.username,
       avatarUrl,
       isGuest: true,
     });
@@ -438,21 +537,28 @@ async function startServer() {
     const targetProfile = getOrCreateProfile(firebaseCaller);
 
     if (guestProfile) {
-      targetProfile.username = guestProfile.username || targetProfile.username;
+      releaseUsernameClaim(store, guestPayload.uid);
+      const claimed = claimUniqueUsername(store, firebaseCaller.uid, guestProfile.username || targetProfile.username, {
+        autoDisambiguate: true,
+      });
+      targetProfile.username = claimed.ok ? claimed.username : targetProfile.username;
       targetProfile.bio = guestProfile.bio || targetProfile.bio;
       targetProfile.avatarUrl = guestProfile.avatarUrl || targetProfile.avatarUrl;
       targetProfile.soundboardMuted = guestProfile.soundboardMuted;
       targetProfile.soundboardVolume = guestProfile.soundboardVolume;
+      targetProfile.preferredLanguage = guestProfile.preferredLanguage || targetProfile.preferredLanguage;
       targetProfile.isGuest = false;
       store.profiles[firebaseCaller.uid] = {
         uid: targetProfile.uid,
         username: targetProfile.username,
+        emailLower: firebaseCaller.email ? firebaseCaller.email.trim().toLowerCase() : undefined,
         avatarUrl: targetProfile.avatarUrl,
         bio: targetProfile.bio,
         status: targetProfile.status,
         isGuest: false,
         soundboardMuted: targetProfile.soundboardMuted,
         soundboardVolume: targetProfile.soundboardVolume,
+        preferredLanguage: targetProfile.preferredLanguage,
       };
       delete store.profiles[guestPayload.uid];
     }
@@ -489,12 +595,12 @@ async function startServer() {
     const body = req.body || {};
 
     if (body.username !== undefined) {
-      const check = validateUsername(body.username);
-      if (!check.ok) {
-        res.status(400).json({ error: check.error });
+      const claim = claimUniqueUsername(store, caller.uid, body.username, { autoDisambiguate: false });
+      if (!claim.ok) {
+        res.status(claim.status).json({ error: claim.error });
         return;
       }
-      profile.username = check.value;
+      profile.username = claim.username;
     }
 
     if (body.bio !== undefined) {
@@ -530,20 +636,41 @@ async function startServer() {
     if (typeof body.soundboardVolume === 'number' && body.soundboardVolume >= 0 && body.soundboardVolume <= 1) {
       profile.soundboardVolume = body.soundboardVolume;
     }
+    if (body.preferredLanguage !== undefined) {
+      if (!isValidLanguageCode(body.preferredLanguage)) {
+        res.status(400).json({ error: 'Unsupported language code.' });
+        return;
+      }
+      profile.preferredLanguage = body.preferredLanguage;
+    }
+    if (typeof body.preferredAudioInput === 'string') {
+      profile.preferredAudioInput = sanitizePlainText(body.preferredAudioInput, 128);
+    }
+    if (typeof body.preferredVideoInput === 'string') {
+      profile.preferredVideoInput = sanitizePlainText(body.preferredVideoInput, 128);
+    }
 
+    const existingStored = store.profiles[caller.uid];
     store.profiles[caller.uid] = {
       uid: profile.uid,
       username: profile.username,
+      emailLower: existingStored?.emailLower || (caller.email ? caller.email.trim().toLowerCase() : undefined),
       avatarUrl: profile.avatarUrl,
       bio: profile.bio,
       status: profile.status,
       isGuest: caller.isGuest,
       soundboardMuted: profile.soundboardMuted,
       soundboardVolume: profile.soundboardVolume,
+      preferredLanguage: profile.preferredLanguage,
+      preferredAudioInput: profile.preferredAudioInput,
+      preferredVideoInput: profile.preferredVideoInput,
     };
     scheduleSave(store);
     if (body.username !== undefined || body.avatarUrl !== undefined) {
       propagateProfileToLiveRooms(caller.uid);
+    }
+    if (body.status !== undefined || body.username !== undefined) {
+      notifyFriendsPresence(caller.uid);
     }
     res.json({ profile });
   });
@@ -1055,6 +1182,287 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Social Overview (Friends, Requests, DMs, Private Groups)
+  app.get('/api/social/overview', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    getOrCreateProfile(caller);
+    const overview = buildSocialOverviewForUser(store, caller.uid, getLivePresenceMap());
+    res.json(overview);
+  });
+
+  app.get('/api/social/search', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const users = searchUsersForSocial(store, caller.uid, q, getLivePresenceMap());
+    res.json({ users });
+  });
+
+  app.post('/api/social/friends/request', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    getOrCreateProfile(caller);
+    const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid : '';
+    if (!isValidId(targetUid)) {
+      res.status(400).json({ error: 'Invalid target user identifier.' });
+      return;
+    }
+    const result = sendFriendRequestRecord(store, caller.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    sendToUserSockets(targetUid, { type: 'social:updated', kind: 'friend-request', request: result.request });
+    sendToUserSockets(caller.uid, { type: 'social:updated', kind: 'friend-request', request: result.request });
+    res.status(201).json({ request: result.request, autoAccepted: result.autoAccepted });
+  });
+
+  app.post('/api/social/friends/respond', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
+    const action = req.body?.action;
+    if (!isValidId(requestId) || (action !== 'accept' && action !== 'decline')) {
+      res.status(400).json({ error: 'Invalid friend request response payload.' });
+      return;
+    }
+    const result = respondFriendRequestRecord(store, caller.uid, requestId, action);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    sendToUserSockets(result.request.fromUid, { type: 'social:updated', kind: 'friend-response', request: result.request });
+    sendToUserSockets(result.request.toUid, { type: 'social:updated', kind: 'friend-response', request: result.request });
+    res.json({ request: result.request });
+  });
+
+  app.delete('/api/social/friends/:friendUid', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const friendUid = String(req.params.friendUid || '');
+    if (!isValidId(friendUid)) {
+      res.status(400).json({ error: 'Invalid friend identifier.' });
+      return;
+    }
+    removeFriendshipRecord(store, caller.uid, friendUid);
+    scheduleSave(store);
+    sendToUserSockets(friendUid, { type: 'social:updated', kind: 'friend-removed' });
+    sendToUserSockets(caller.uid, { type: 'social:updated', kind: 'friend-removed' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/social/dm/thread', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    getOrCreateProfile(caller);
+    const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid : '';
+    if (!isValidId(targetUid)) {
+      res.status(400).json({ error: 'Invalid target user identifier.' });
+      return;
+    }
+    const result = getOrCreateDmThreadRecord(store, caller.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    const overview = buildSocialOverviewForUser(store, caller.uid, getLivePresenceMap());
+    const thread = overview.dmThreads.find((t) => t.id === result.thread.id);
+    res.json({ thread, messages: result.thread.messages });
+  });
+
+  app.get('/api/social/dm/:threadId/messages', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const threadId = String(req.params.threadId || '');
+    const thread = isValidId(threadId) ? store.dmThreads?.[threadId] : undefined;
+    if (!thread || !thread.participantIds.includes(caller.uid)) {
+      res.status(404).json({ error: 'Direct message thread not found.' });
+      return;
+    }
+    markDmThreadRead(store, threadId, caller.uid);
+    scheduleSave(store);
+    res.json({ messages: thread.messages });
+  });
+
+  app.post('/api/social/dm/:threadId/messages', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const threadId = String(req.params.threadId || '');
+    if (!isValidId(threadId)) {
+      res.status(400).json({ error: 'Invalid thread identifier.' });
+      return;
+    }
+    const result = addDmMessageRecord(store, threadId, caller.uid, req.body?.content);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    for (const pid of result.thread.participantIds) {
+      sendToUserSockets(pid, {
+        type: 'social:dm-message',
+        threadId,
+        message: result.message,
+      });
+    }
+    res.status(201).json({ message: result.message });
+  });
+
+  app.post('/api/social/dm/:threadId/read', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const threadId = String(req.params.threadId || '');
+    if (!isValidId(threadId)) {
+      res.status(400).json({ error: 'Invalid thread identifier.' });
+      return;
+    }
+    markDmThreadRead(store, threadId, caller.uid);
+    scheduleSave(store);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/social/groups', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    getOrCreateProfile(caller);
+    const result = createPrivateGroupRecord(store, caller.uid, req.body?.name, req.body?.memberIds);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    for (const mid of result.group.memberIds) {
+      sendToUserSockets(mid, { type: 'social:updated', kind: 'group-created', groupId: result.group.id });
+    }
+    const overview = buildSocialOverviewForUser(store, caller.uid, getLivePresenceMap());
+    const group = overview.groups.find((g) => g.id === result.group.id);
+    res.status(201).json({ group, messages: result.group.messages });
+  });
+
+  app.post('/api/social/groups/:groupId/members', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid : '';
+    if (!isValidId(groupId) || !isValidId(targetUid)) {
+      res.status(400).json({ error: 'Invalid group or user identifier.' });
+      return;
+    }
+    const result = addGroupMemberRecord(store, groupId, caller.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    for (const mid of result.group.memberIds) {
+      sendToUserSockets(mid, {
+        type: 'social:group-message',
+        groupId,
+        message: result.systemMessage,
+        refresh: true,
+      });
+    }
+    const overview = buildSocialOverviewForUser(store, caller.uid, getLivePresenceMap());
+    const group = overview.groups.find((g) => g.id === groupId);
+    res.json({ group });
+  });
+
+  app.delete('/api/social/groups/:groupId/members/:targetUid', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    const targetUid = String(req.params.targetUid || '');
+    if (!isValidId(groupId) || !isValidId(targetUid)) {
+      res.status(400).json({ error: 'Invalid group or user identifier.' });
+      return;
+    }
+    const prevMembers = store.groups?.[groupId]?.memberIds ? [...store.groups[groupId].memberIds] : [];
+    const result = removeGroupMemberRecord(store, groupId, caller.uid, targetUid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    for (const mid of prevMembers) {
+      sendToUserSockets(mid, { type: 'social:updated', kind: 'group-member-removed', groupId });
+    }
+    res.json({ ok: true, deleted: result.deleted });
+  });
+
+  app.get('/api/social/groups/:groupId/messages', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    const group = isValidId(groupId) ? store.groups?.[groupId] : undefined;
+    if (!group || !group.memberIds.includes(caller.uid)) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    markGroupRead(store, groupId, caller.uid);
+    scheduleSave(store);
+    res.json({ messages: group.messages });
+  });
+
+  app.post('/api/social/groups/:groupId/messages', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    if (!isValidId(groupId)) {
+      res.status(400).json({ error: 'Invalid group identifier.' });
+      return;
+    }
+    const result = addGroupMessageRecord(store, groupId, caller.uid, req.body?.content);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    for (const mid of result.group.memberIds) {
+      sendToUserSockets(mid, {
+        type: 'social:group-message',
+        groupId,
+        groupName: result.group.name,
+        message: result.message,
+      });
+    }
+    res.status(201).json({ message: result.message });
+  });
+
+  app.post('/api/social/groups/:groupId/read', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    if (!isValidId(groupId)) {
+      res.status(400).json({ error: 'Invalid group identifier.' });
+      return;
+    }
+    markGroupRead(store, groupId, caller.uid);
+    scheduleSave(store);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/social/groups/:groupId/call', requireAuth, (req: express.Request & { caller?: AuthenticatedCaller }, res) => {
+    const caller = req.caller!;
+    const groupId = String(req.params.groupId || '');
+    if (!isValidId(groupId)) {
+      res.status(400).json({ error: 'Invalid group identifier.' });
+      return;
+    }
+    const result = launchGroupCallRecord(store, groupId, caller.uid);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    scheduleSave(store);
+    const roomSummary = toRoomSummary(result.room, liveRooms.get(result.room.id)?.size ?? 0);
+    for (const mid of result.group.memberIds) {
+      sendToUserSockets(mid, {
+        type: 'social:group-call',
+        groupId,
+        groupName: result.group.name,
+        roomId: result.room.id,
+        inviteCode: result.inviteCode,
+        startedBy: caller.username,
+        startedByUid: caller.uid,
+        message: result.message,
+      });
+    }
+    res.status(201).json({
+      room: roomSummary,
+      inviteCode: result.inviteCode,
+      message: result.message,
+    });
+  });
+
   const server = http.createServer(app);
 
   // Vite dev middleware or static dist
@@ -1169,6 +1577,7 @@ async function startServer() {
         if (!socketsByUid.has(caller.uid)) socketsByUid.set(caller.uid, new Set());
         socketsByUid.get(caller.uid)!.add(session);
         sendJsonToSocket(ws, { type: 'auth:ok', uid: caller.uid });
+        notifyFriendsPresence(caller.uid);
         return;
       }
 
@@ -1264,6 +1673,7 @@ async function startServer() {
           );
         }
         scheduleSave(store);
+        notifyFriendsPresence(session.uid);
         return;
       }
 
@@ -1386,13 +1796,15 @@ async function startServer() {
 
     ws.on('close', () => {
       if (session) {
+        const closingUid = session.uid;
         removeClientFromRoom(session);
         clientsByWs.delete(ws);
-        const set = socketsByUid.get(session.uid);
+        const set = socketsByUid.get(closingUid);
         if (set) {
           set.delete(session);
-          if (set.size === 0) socketsByUid.delete(session.uid);
+          if (set.size === 0) socketsByUid.delete(closingUid);
         }
+        notifyFriendsPresence(closingUid);
       }
     });
   });

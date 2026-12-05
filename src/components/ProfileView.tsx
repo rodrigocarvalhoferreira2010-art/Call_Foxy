@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Camera, Check, ShieldAlert, UserCheck } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
 import type { UserStatus } from '../utils/validation';
 
 const PRESET_AVATARS = [
@@ -16,11 +17,20 @@ const PRESET_AVATARS = [
 
 export function ProfileView() {
   const { user, updateProfile, uploadAvatar, loginWithGoogle, pushToast } = useCallFoxy();
+  const { t } = useLanguage();
   const [username, setUsername] = useState(user?.username || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [status, setStatus] = useState<UserStatus>(user?.status || 'online');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setUsername(user.username);
+      setBio(user.bio);
+      setStatus(user.status);
+    }
+  }, [user]);
 
   if (!user) return null;
 
@@ -51,32 +61,30 @@ export function ProfileView() {
   };
 
   return (
-    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       {user.isGuest && (
-        <section className="bg-[#13151C] border border-orange-500/30 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="bg-[#13151C] border border-orange-500/30 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-orange-300">
               <ShieldAlert className="w-4 h-4 shrink-0" />
-              <span>Temporary Guest Profile</span>
+              <span>{t('profile.guestTitle')}</span>
             </div>
-            <p className="text-xs text-zinc-400">
-              Upgrade to a registered Google account to keep your username, bio, avatar, rooms, and uploaded sounds across sessions.
-            </p>
+            <p className="text-xs text-zinc-400">{t('profile.guestDesc')}</p>
           </div>
           <button
             type="button"
             onClick={() => loginWithGoogle().catch((err) => pushToast('error', err.message || 'Upgrade failed'))}
-            className="px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-10 px-4 py-2 rounded-xl callfoxy-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Upgrade with Google
+            {t('profile.upgradeGoogle')}
           </button>
         </section>
       )}
 
-      <section className="bg-[#13151C] border border-white/8 rounded-2xl p-6 sm:p-8 space-y-6">
+      <section className="bg-[#13151C] border border-white/8 rounded-2xl p-5 sm:p-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-white/8">
-          <div className="flex items-center gap-4">
-            <div className="relative">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="relative shrink-0">
               <img
                 src={user.avatarUrl || PRESET_AVATARS[0].url}
                 alt={`${user.username} avatar`}
@@ -99,23 +107,27 @@ export function ProfileView() {
                 />
               </label>
             </div>
-            <div>
-              <h1 className="font-display text-2xl font-bold text-white">{user.username}</h1>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                {user.isGuest ? `Guest ID: ${user.uid}` : user.email || 'Registered Account'}
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-white truncate">
+                {user.username}
+              </h1>
+              <p className="text-xs text-zinc-400 mt-0.5 truncate">
+                {user.isGuest
+                  ? t('profile.guestId', { id: user.uid })
+                  : user.email || t('profile.registeredLabel')}
               </p>
-              {uploading && <p className="text-xs text-orange-400 mt-1">Uploading picture...</p>}
+              {uploading && <p className="text-xs text-orange-400 mt-1">{t('profile.uploadingPic')}</p>}
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {PRESET_AVATARS.map((preset) => (
               <button
                 key={preset.url}
                 type="button"
                 onClick={() => updateProfile({ avatarUrl: preset.url })}
                 className="p-1 rounded-xl border border-white/10 hover:border-orange-500 transition-colors cursor-pointer"
-                title={`Use ${preset.label} avatar`}
+                title={preset.label}
               >
                 <img
                   src={preset.url}
@@ -132,7 +144,7 @@ export function ProfileView() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="profile-username" className="block text-xs font-medium text-zinc-300">
-                Display Username
+                {t('profile.usernameLabel')}
               </label>
               <input
                 id="profile-username"
@@ -144,11 +156,12 @@ export function ProfileView() {
                 required
                 className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white focus:outline-none focus:border-orange-500"
               />
+              <p className="text-[11px] text-zinc-500">{t('profile.usernameHint')}</p>
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="profile-status" className="block text-xs font-medium text-zinc-300">
-                Presence Status
+                {t('profile.statusLabel')}
               </label>
               <select
                 id="profile-status"
@@ -156,41 +169,41 @@ export function ProfileView() {
                 onChange={(e) => setStatus(e.target.value as UserStatus)}
                 className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white focus:outline-none focus:border-orange-500"
               >
-                <option value="online">Online</option>
-                <option value="away">Away</option>
-                <option value="busy">Busy</option>
-                <option value="in-call">In a Call</option>
+                <option value="online">{t('common.online')}</option>
+                <option value="away">{t('common.away')}</option>
+                <option value="busy">{t('common.busy')}</option>
+                <option value="in-call">{t('common.inCall')}</option>
               </select>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="profile-bio" className="block text-xs font-medium text-zinc-300">
-              Short Description
+              {t('profile.bioLabel')}
             </label>
             <textarea
               id="profile-bio"
               value={bio}
               onChange={(e) => setBio(e.target.value)}
-              placeholder="Tell others what you are working on or listening to..."
+              placeholder={t('profile.bioPlaceholder')}
               maxLength={240}
               rows={3}
               className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500 resize-none"
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
             <span className="text-xs text-zinc-500 inline-flex items-center gap-1.5">
-              <UserCheck className="w-3.5 h-3.5" />
-              {user.isGuest ? 'Saved to current guest identity' : 'Synced to your CallFoxy profile'}
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              {user.isGuest ? t('profile.guestSync') : t('profile.accountSync')}
             </span>
             <button
               type="submit"
               disabled={saving}
-              className="px-5 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold inline-flex items-center gap-2 hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              className="min-h-11 px-5 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{saving ? 'Saving...' : 'Save Profile'}</span>
+              <span>{saving ? t('profile.saving') : t('profile.saveBtn')}</span>
             </button>
           </div>
         </form>

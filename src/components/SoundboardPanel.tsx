@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Globe, Lock, Pause, Play, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
 import { ALLOWED_SOUND_CATEGORIES, type SoundCategory } from '../utils/validation';
 
 interface SoundboardPanelProps {
@@ -19,6 +20,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
     deleteSound,
     setSoundboardPrefs,
   } = useCallFoxy();
+  const { t } = useLanguage();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | SoundCategory>('all');
   const [shareToRoom, setShareToRoom] = useState(true);
@@ -70,7 +72,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
             }`}
           >
             {user.soundboardMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            <span>{user.soundboardMuted ? 'Muted Locally' : 'Audio On'}</span>
+            <span>{user.soundboardMuted ? t('sb.mutedLocally') : t('sb.audioOn')}</span>
           </button>
 
           <button
@@ -79,15 +81,15 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
             className="px-3 py-1.5 rounded-lg callfoxy-gradient text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Upload Audio</span>
+            <span>{t('sb.uploadAudio')}</span>
           </button>
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="text-[11px] text-zinc-400 shrink-0">Volume</span>
+          <span className="text-[11px] text-zinc-400 shrink-0">{t('sb.volume')}</span>
           <input
             type="range"
-            aria-label="Soundboard local volume"
+            aria-label={t('sb.volume')}
             min={0}
             max={1}
             step={0.05}
@@ -102,7 +104,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
 
         {allowRoomPlayback ? (
           <label className="flex items-center justify-between text-xs text-zinc-300 cursor-pointer">
-            <span>Broadcast playback to room</span>
+            <span>{t('sb.broadcast')}</span>
             <input
               type="checkbox"
               checked={shareToRoom}
@@ -111,9 +113,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
             />
           </label>
         ) : (
-          <p className="text-[11px] text-amber-400">
-            Room-wide soundboard broadcast is disabled by host (local preview only).
-          </p>
+          <p className="text-[11px] text-amber-400">{t('sb.disabledByHost')}</p>
         )}
       </div>
 
@@ -122,14 +122,14 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
         <form onSubmit={handleUploadSubmit} className="p-3.5 border-b border-white/8 bg-[#0B0C10] space-y-3">
           <div className="space-y-1">
             <label htmlFor="sb-title" className="block text-[11px] font-medium text-zinc-300">
-              Clip Title
+              {t('sb.clipTitle')}
             </label>
             <input
               id="sb-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Studio Chime"
+              placeholder={t('sb.clipPlaceholder')}
               maxLength={48}
               required
               className="w-full px-3 py-1.5 rounded-lg bg-[#13151C] border border-white/10 text-xs text-white focus:outline-none focus:border-orange-500"
@@ -139,7 +139,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label htmlFor="sb-cat" className="block text-[11px] font-medium text-zinc-300 mb-1">
-                Category
+                {t('sb.category')}
               </label>
               <select
                 id="sb-cat"
@@ -162,14 +162,14 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
                   onChange={(e) => setUploadShared(e.target.checked)}
                   className="accent-[#FF6B2C]"
                 />
-                <span>Shareable</span>
+                <span>{t('sb.shareable')}</span>
               </label>
             </div>
           </div>
 
           <div className="space-y-1">
             <label htmlFor="sb-file" className="block text-[11px] font-medium text-zinc-300">
-              Audio File (MP3, WAV, OGG, WebM, max 10 MB)
+              {t('sb.audioFile')}
             </label>
             <input
               id="sb-file"
@@ -187,14 +187,14 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
               onClick={() => setUploadOpen(false)}
               className="px-3 py-1.5 rounded-lg bg-[#1A1D26] text-xs text-zinc-300 cursor-pointer"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={uploading || !selectedFile}
               className="px-3 py-1.5 rounded-lg callfoxy-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
-              {uploading ? 'Uploading...' : 'Save Clip'}
+              {uploading ? t('sb.uploading') : t('sb.saveClip')}
             </button>
           </div>
         </form>
@@ -220,7 +220,7 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
       <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
         {filteredSounds.length === 0 ? (
           <div className="py-10 text-center space-y-2">
-            <p className="text-xs text-zinc-400">No audio clips uploaded in this category yet.</p>
+            <p className="text-xs text-zinc-400">{t('sb.empty')}</p>
           </div>
         ) : (
           filteredSounds.map((sound) => {
@@ -235,7 +235,6 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
                   <button
                     type="button"
                     aria-label={isPlaying ? `Stop ${sound.title}` : `Play ${sound.title}`}
-                    title={isPlaying ? 'Stop (for everyone, if you played it in the room or you are the host)' : 'Play'}
                     onClick={() => {
                       if (isPlaying) {
                         stopSoundClip();
@@ -263,7 +262,6 @@ export function SoundboardPanel({ allowRoomPlayback }: SoundboardPanelProps) {
                       type="button"
                       aria-label={sound.isShared ? `Make ${sound.title} private` : `Share ${sound.title}`}
                       onClick={() => toggleShareSound(sound.id, !sound.isShared)}
-                      title={sound.isShared ? 'Shared with room' : 'Personal only'}
                       className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 cursor-pointer"
                     >
                       {sound.isShared ? (

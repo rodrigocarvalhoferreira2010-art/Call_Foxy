@@ -1,18 +1,13 @@
 import React, { useState } from 'react';
 import { Globe, Lock, Plus, ShieldCheck } from 'lucide-react';
 import { useCallFoxy } from '../hooks/useCallFoxySession';
+import { useLanguage } from '../hooks/useLanguage';
 import { syncRoomToFirestore } from '../firebase';
 import type { RoomTheme } from '../utils/validation';
 
-const THEMES: { id: RoomTheme; label: string; preview: string }[] = [
-  { id: 'ember', label: 'Ember Sunset', preview: 'from-[#FF6B2C] via-[#EC4899] to-[#8B5CF6]' },
-  { id: 'aurora', label: 'Aurora Violet', preview: 'from-[#EC4899] via-[#A855F7] to-[#6366F1]' },
-  { id: 'midnight', label: 'Midnight Slate', preview: 'from-[#3B82F6] via-[#6366F1] to-[#1E293B]' },
-  { id: 'crimson', label: 'Crimson Pulse', preview: 'from-[#F43F5E] via-[#FB7185] to-[#F97316]' },
-];
-
 export function CreateRoomView() {
   const { createRoom, joinRoom, firebaseUser } = useCallFoxy();
+  const { t } = useLanguage();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [isPublic, setIsPublic] = useState(true);
@@ -24,16 +19,23 @@ export function CreateRoomView() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const themes: { id: RoomTheme; label: string; preview: string }[] = [
+    { id: 'ember', label: t('create.themeEmber'), preview: 'from-[#FF6B2C] via-[#EC4899] to-[#8B5CF6]' },
+    { id: 'aurora', label: t('create.themeAurora'), preview: 'from-[#EC4899] via-[#A855F7] to-[#6366F1]' },
+    { id: 'midnight', label: t('create.themeMidnight'), preview: 'from-[#3B82F6] via-[#6366F1] to-[#1E293B]' },
+    { id: 'crimson', label: t('create.themeCrimson'), preview: 'from-[#F43F5E] via-[#FB7185] to-[#F97316]' },
+  ];
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
     if (name.trim().length < 2) {
-      setError('Room name must be at least 2 characters.');
+      setError(t('create.nameError'));
       return;
     }
     if (passcode.trim().length > 0 && passcode.trim().length < 4) {
-      setError('Optional access code must be at least 4 characters.');
+      setError(t('create.passcodeError'));
       return;
     }
 
@@ -61,15 +63,13 @@ export function CreateRoomView() {
   };
 
   return (
-    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8">
-      <div className="bg-[#13151C] border border-white/8 rounded-2xl p-6 sm:p-8 space-y-6">
+    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <div className="bg-[#13151C] border border-white/8 rounded-2xl p-5 sm:p-8 space-y-6">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
-            Create Room
+            {t('create.title')}
           </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            Configure visibility, capacity, room appearance, and host permissions.
-          </p>
+          <p className="text-sm text-zinc-400 mt-1">{t('create.subtitle')}</p>
         </div>
 
         {error && (
@@ -81,14 +81,14 @@ export function CreateRoomView() {
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="space-y-2">
             <label htmlFor="room-name" className="block text-xs font-medium text-zinc-300">
-              Room Name
+              {t('create.nameLabel')}
             </label>
             <input
               id="room-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Late Night Mix Session"
+              placeholder={t('create.namePlaceholder')}
               maxLength={60}
               required
               className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
@@ -97,13 +97,13 @@ export function CreateRoomView() {
 
           <div className="space-y-2">
             <label htmlFor="room-description" className="block text-xs font-medium text-zinc-300">
-              Description
+              {t('create.descLabel')}
             </label>
             <textarea
               id="room-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What is this room for?"
+              placeholder={t('create.descPlaceholder')}
               maxLength={300}
               rows={3}
               className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500 resize-none"
@@ -112,7 +112,7 @@ export function CreateRoomView() {
 
           {/* Public vs Private */}
           <div className="space-y-2">
-            <span className="block text-xs font-medium text-zinc-300">Room Visibility</span>
+            <span className="block text-xs font-medium text-zinc-300">{t('create.visibility')}</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
@@ -125,11 +125,9 @@ export function CreateRoomView() {
               >
                 <div className="flex items-center gap-2 font-semibold text-sm text-white">
                   <Globe className="w-4 h-4 text-emerald-400" />
-                  <span>Public Room</span>
+                  <span>{t('create.publicRoom')}</span>
                 </div>
-                <p className="text-xs text-zinc-400 mt-1">
-                  Discoverable in Browse Rooms. Anyone can join unless an optional access code is set.
-                </p>
+                <p className="text-xs text-zinc-400 mt-1">{t('create.publicDesc')}</p>
               </button>
 
               <button
@@ -143,11 +141,9 @@ export function CreateRoomView() {
               >
                 <div className="flex items-center gap-2 font-semibold text-sm text-white">
                   <Lock className="w-4 h-4 text-pink-400" />
-                  <span>Private Room</span>
+                  <span>{t('create.privateRoom')}</span>
                 </div>
-                <p className="text-xs text-zinc-400 mt-1">
-                  Hidden from public listings. Requires a server-verified invitation code to enter.
-                </p>
+                <p className="text-xs text-zinc-400 mt-1">{t('create.privateDesc')}</p>
               </button>
             </div>
           </div>
@@ -155,14 +151,14 @@ export function CreateRoomView() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
               <label htmlFor="room-passcode" className="block text-xs font-medium text-zinc-300">
-                Optional Access Code
+                {t('create.passcodeLabel')}
               </label>
               <input
                 id="room-passcode"
                 type="password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Leave blank for none"
+                placeholder={t('create.passcodePlaceholder')}
                 maxLength={64}
                 className="w-full px-4 py-2.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
               />
@@ -170,7 +166,7 @@ export function CreateRoomView() {
 
             <div className="space-y-2">
               <label htmlFor="room-capacity" className="block text-xs font-medium text-zinc-300">
-                Max Participants ({maxParticipants} mesh peers)
+                {t('create.capacityLabel', { count: maxParticipants })}
               </label>
               <input
                 id="room-capacity"
@@ -181,29 +177,27 @@ export function CreateRoomView() {
                 onChange={(e) => setMaxParticipants(Number(e.target.value))}
                 className="w-full accent-[#FF6B2C] mt-2"
               />
-              <p className="text-[11px] text-zinc-500">
-                Capped at 12 for reliable peer-to-peer WebRTC mesh audio and video.
-              </p>
+              <p className="text-[11px] text-zinc-500">{t('create.capacityHint')}</p>
             </div>
           </div>
 
           {/* Room Appearance */}
           <div className="space-y-2">
-            <span className="block text-xs font-medium text-zinc-300">Room Appearance</span>
+            <span className="block text-xs font-medium text-zinc-300">{t('create.appearance')}</span>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {THEMES.map((t) => (
+              {themes.map((item) => (
                 <button
-                  key={t.id}
+                  key={item.id}
                   type="button"
-                  onClick={() => setTheme(t.id)}
+                  onClick={() => setTheme(item.id)}
                   className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
-                    theme === t.id
+                    theme === item.id
                       ? 'bg-[#1A1D26] border-orange-500/70'
                       : 'bg-[#0B0C10] border-white/8 hover:border-white/15'
                   }`}
                 >
-                  <div className={`h-3 w-full rounded-md bg-gradient-to-r ${t.preview} mb-2`} />
-                  <span className="text-xs font-medium text-white">{t.label}</span>
+                  <div className={`h-3 w-full rounded-md bg-gradient-to-r ${item.preview} mb-2`} />
+                  <span className="text-xs font-medium text-white">{item.label}</span>
                 </button>
               ))}
             </div>
@@ -213,10 +207,10 @@ export function CreateRoomView() {
           <div className="space-y-3 pt-2 border-t border-white/8">
             <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
               <ShieldCheck className="w-4 h-4 text-orange-400" />
-              <span>Participant Permissions</span>
+              <span>{t('create.permissions')}</span>
             </div>
             <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#0B0C10] border border-white/8 cursor-pointer">
-              <span className="text-sm text-zinc-200">Allow participants to share their screen</span>
+              <span className="text-sm text-zinc-200">{t('create.allowScreen')}</span>
               <input
                 type="checkbox"
                 checked={allowScreenShare}
@@ -225,7 +219,7 @@ export function CreateRoomView() {
               />
             </label>
             <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#0B0C10] border border-white/8 cursor-pointer">
-              <span className="text-sm text-zinc-200">Allow room soundboard playback</span>
+              <span className="text-sm text-zinc-200">{t('create.allowSound')}</span>
               <input
                 type="checkbox"
                 checked={allowSoundboard}
@@ -239,10 +233,10 @@ export function CreateRoomView() {
             <button
               type="submit"
               disabled={submitting}
-              className="px-6 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center gap-2 hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto min-h-11 px-6 py-2.5 rounded-xl callfoxy-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{submitting ? 'Creating Room...' : 'Create & Join Room'}</span>
+              <span>{submitting ? t('create.creating') : t('create.submit')}</span>
             </button>
           </div>
         </form>

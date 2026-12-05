@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  PeerAudioPreference,
   PeerConnectionStatus,
   PeerStreamEntry,
   RoomParticipantState,
@@ -104,6 +105,7 @@ export function useWebRTC({
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [peerEntries, setPeerEntries] = useState<Record<string, PeerStreamEntry>>({});
   const [reconnectingPeers, setReconnectingPeers] = useState<Record<string, number>>({});
+  const [peerAudioPrefs, setPeerAudioPrefs] = useState<Record<string, PeerAudioPreference>>({});
 
   const rawMicStreamRef = useRef<MediaStream | null>(null);
   const activeMicStreamRef = useRef<MediaStream | null>(null);
@@ -1024,12 +1026,40 @@ export function useWebRTC({
     setLocalScreenStream(null);
     setPeerEntries({});
     setReconnectingPeers({});
+    setPeerAudioPrefs({});
     setMicEnabled(false);
     setCamEnabled(false);
     setScreenSharing(false);
     setScreenHasAudio(false);
     setSpeaking(false);
   }, [closePeer]);
+
+  const setPeerAudioVolume = useCallback((peerId: string, volume: number) => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    setPeerAudioPrefs((prev) => {
+      const current = prev[peerId] || { muted: false, volume: 1 };
+      return {
+        ...prev,
+        [peerId]: {
+          muted: clamped === 0 ? true : current.muted && clamped > 0 ? false : current.muted,
+          volume: clamped,
+        },
+      };
+    });
+  }, []);
+
+  const togglePeerLocalMute = useCallback((peerId: string) => {
+    setPeerAudioPrefs((prev) => {
+      const current = prev[peerId] || { muted: false, volume: 1 };
+      return {
+        ...prev,
+        [peerId]: {
+          muted: !current.muted,
+          volume: current.volume === 0 && current.muted ? 1 : current.volume,
+        },
+      };
+    });
+  }, []);
 
   useEffect(() => {
     return () => cleanupAllMedia();
@@ -1051,6 +1081,9 @@ export function useWebRTC({
     localScreenStream,
     peerEntries,
     reconnectingPeers,
+    peerAudioPrefs,
+    setPeerAudioVolume,
+    togglePeerLocalMute,
     toggleMic,
     toggleCam,
     toggleScreenShare,

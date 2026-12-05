@@ -114,5 +114,6 @@
 html,
 body {
   overscroll-behavior-y: none;
+  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
 }

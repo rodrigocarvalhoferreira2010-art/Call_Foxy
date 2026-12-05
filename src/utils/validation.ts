@@ -18,6 +18,9 @@ export const BLUEPRINT_CONSTRAINTS = {
   SOUND_TITLE_MIN_LEN: 1,
   SOUND_TITLE_MAX_LEN: 48,
   SOUND_MAX_BYTES: 10 * 1024 * 1024, // 10 MB
+  GROUP_NAME_MIN_LEN: 2,
+  GROUP_NAME_MAX_LEN: 50,
+  GROUP_MAX_MEMBERS: 25,
 } as const;
 
 export const ALLOWED_THEMES = ['ember', 'aurora', 'midnight', 'crimson'] as const;
@@ -25,6 +28,9 @@ export type RoomTheme = (typeof ALLOWED_THEMES)[number];
 
 export const ALLOWED_STATUSES = ['online', 'away', 'busy', 'in-call'] as const;
 export type UserStatus = (typeof ALLOWED_STATUSES)[number];
+
+export const ALLOWED_LANGUAGES = ['pt-BR', 'en', 'fr'] as const;
+export type LanguageCode = (typeof ALLOWED_LANGUAGES)[number];
 
 export const ALLOWED_SOUND_CATEGORIES = ['reactions', 'alerts', 'music', 'effects', 'custom'] as const;
 export type SoundCategory = (typeof ALLOWED_SOUND_CATEGORIES)[number];
@@ -46,11 +52,28 @@ export function sanitizePlainText(input: string, maxLength: number): string {
   return cleaned.slice(0, maxLength);
 }
 
+export function normalizeUsernameKey(username: string): string {
+  return username.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isValidLanguageCode(lang: unknown): lang is LanguageCode {
+  return typeof lang === 'string' && (ALLOWED_LANGUAGES as readonly string[]).includes(lang);
+}
+
 export function validateUsername(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   if (typeof raw !== 'string') return { ok: false, error: 'Username must be text.' };
-  const cleaned = sanitizePlainText(raw, BLUEPRINT_CONSTRAINTS.USERNAME_MAX_LEN);
+  const cleaned = sanitizePlainText(raw, BLUEPRINT_CONSTRAINTS.USERNAME_MAX_LEN).replace(/\s+/g, ' ');
   if (cleaned.length < BLUEPRINT_CONSTRAINTS.USERNAME_MIN_LEN) {
     return { ok: false, error: `Username must be at least ${BLUEPRINT_CONSTRAINTS.USERNAME_MIN_LEN} characters.` };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function validateGroupName(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') return { ok: false, error: 'Group name must be text.' };
+  const cleaned = sanitizePlainText(raw, BLUEPRINT_CONSTRAINTS.GROUP_NAME_MAX_LEN);
+  if (cleaned.length < BLUEPRINT_CONSTRAINTS.GROUP_NAME_MIN_LEN) {
+    return { ok: false, error: `Group name must be at least ${BLUEPRINT_CONSTRAINTS.GROUP_NAME_MIN_LEN} characters.` };
   }
   return { ok: true, value: cleaned };
 }
