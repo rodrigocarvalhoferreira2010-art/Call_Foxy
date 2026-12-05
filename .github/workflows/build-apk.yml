@@ -1,0 +1,145 @@
+name: Build CallFoxy Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build web bundle
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
+        run: npm run build
+
+      - name: Add Android platform if missing and sync Capacitor
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Gradle flags and apply CallFoxy Android native classes
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const gradlePropsPath = "android/gradle.properties";
+            let props = fs.existsSync(gradlePropsPath) ? fs.readFileSync(gradlePropsPath, "utf8") : "";
+            const extraProps = [
+              "socialLogin.facebook.include=false",
+              "socialLogin.apple.include=false",
+              "socialLogin.twitter.include=false",
+            ];
+            for (const line of extraProps) {
+              const key = line.split("=")[0];
+              if (!props.includes(key)) {
+                props += (props.endsWith("\n") || props.length === 0 ? "" : "\n") + line + "\n";
+              }
+            }
+            fs.writeFileSync(gradlePropsPath, props, "utf8");
+
+            const targetDir = "android/app/src/main/java/com/callfoxy/app";
+            fs.mkdirSync(targetDir, { recursive: true });
+            const overlayDir = "capacitor/android-overlay";
+            for (const file of fs.readdirSync(overlayDir)) {
+              if (file.endsWith(".java")) {
+                fs.copyFileSync(path.join(overlayDir, file), path.join(targetDir, file));
+              }
+            }
+          '
+
+      - name: Inject WebRTC, MediaProjection permissions and ScreenShareService into AndroidManifest.xml
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+
+            if (!xml.includes("android:usesCleartextTraffic")) {
+              xml = xml.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"");
+            }
+
+            if (!xml.includes("android:name=\".ScreenShareService\"")) {
+              xml = xml.replace(
+                "</application>",
+                `        <service\n            android:name=".ScreenShareService"\n            android:enabled="true"\n            android:exported="false"\n            android:foregroundServiceType="mediaProjection" />\n    </application>`
+              );
+            }
+
+            const permissions = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+              "android.permission.POST_NOTIFICATIONS",
+            ];
+
+            for (const perm of permissions) {
+              if (!xml.includes(perm)) {
+                xml = xml.replace(
+                  "</manifest>",
+                  `    <uses-permission android:name="${perm}" />\n</manifest>`
+                );
+              }
+            }
+
+            const features = [
+              "android.hardware.camera",
+              "android.hardware.microphone",
+            ];
+
+            for (const feat of features) {
+              if (!xml.includes(feat)) {
+                xml = xml.replace(
+                  "</manifest>",
+                  `    <uses-feature android:name="${feat}" android:required="false" />\n</manifest>`
+                );
+              }
+            }
+
+            fs.writeFileSync(manifestPath, xml, "utf8");
+          '
+
+      - name: Accept Android SDK licenses if sdkmanager is available
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload CallFoxy Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CallFoxy-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
