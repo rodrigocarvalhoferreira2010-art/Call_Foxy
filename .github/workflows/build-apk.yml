@@ -37,6 +37,16 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          
+      - name: Set CallFoxy App Icon on Android
+        run: |
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p android/app/src/main/res/$dir
+            cp public/icons/icon-512.png android/app/src/main/res/$dir/ic_launcher.png
+            cp public/icons/icon-512.png android/app/src/main/res/$dir/ic_launcher_round.png
+            cp public/icons/icon-512.png android/app/src/main/res/$dir/ic_launcher_foreground.png
+          done
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
 
       - name: Configure Gradle flags and apply CallFoxy Android native classes
         run: |
@@ -144,7 +154,7 @@ jobs:
 
       - name: Print APK SHA-1 Fingerprint for Firebase
         run: |
-          keytool -printcert -jarfile android/app/build/outputs/apk/debug/app-debug.apk
+          $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -n 1)/apksigner verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload CallFoxy Android APK artifact
         uses: actions/upload-artifact@v4
