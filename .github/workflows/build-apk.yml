@@ -15,8 +15,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          
+          node-version: '24'
+
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -28,8 +28,8 @@ jobs:
 
       - name: Build web bundle
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL }}
-          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://onrender.com' }}
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID || 'https://googleusercontent.com' }}
         run: npm run build
 
       - name: Add Android platform if missing and sync Capacitor
@@ -48,6 +48,7 @@ jobs:
             const gradlePropsPath = "android/gradle.properties";
             let props = fs.existsSync(gradlePropsPath) ? fs.readFileSync(gradlePropsPath, "utf8") : "";
             const extraProps = [
+              "org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8",
               "socialLogin.facebook.include=false",
               "socialLogin.apple.include=false",
               "socialLogin.twitter.include=false",
@@ -63,9 +64,11 @@ jobs:
             const targetDir = "android/app/src/main/java/com/callfoxy/app";
             fs.mkdirSync(targetDir, { recursive: true });
             const overlayDir = "capacitor/android-overlay";
-            for (const file of fs.readdirSync(overlayDir)) {
-              if (file.endsWith(".java")) {
-                fs.copyFileSync(path.join(overlayDir, file), path.join(targetDir, file));
+            if (fs.existsSync(overlayDir)) {
+              for (const file of fs.readdirSync(overlayDir)) {
+                if (file.endsWith(".java")) {
+                  fs.copyFileSync(path.join(overlayDir, file), path.join(targetDir, file));
+                }
               }
             }
           '
@@ -90,9 +93,13 @@ jobs:
 
             const permissions = [
               "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.CAMERA",
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.BLUETOOTH",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.WAKE_LOCK",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
               "android.permission.POST_NOTIFICATIONS",
@@ -134,7 +141,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload CallFoxy Android APK artifact
         uses: actions/upload-artifact@v4
